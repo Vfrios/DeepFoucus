@@ -1,6 +1,11 @@
 import express, { NextFunction, Request, Response, Router } from 'express';
 import { askCanvasAI } from '../lib/canvasAi';
-import { CanvasApiError, submitAssignmentFilesToCanvas, validateCanvasToken } from '../lib/canvasApi';
+import {
+  CanvasApiError,
+  getCourseAssignment,
+  submitAssignmentFilesToCanvas,
+  validateCanvasToken,
+} from '../lib/canvasApi';
 import { getCanvasToken, getCanvasTokenStatus, markCanvasToken401, saveCanvasToken } from '../lib/canvasAuth';
 import {
   CanvasSyncMode,
@@ -25,6 +30,7 @@ import {
   extractModuleExercisesFromModules,
   syncModuleExercisesToAssignments,
 } from '../lib/pucModuleExercises';
+import { convertImagesToPdfBuffer } from '../lib/pucAssistantPdf';
 
 const r = Router();
 
@@ -89,6 +95,7 @@ function mapAssignment(a: any, now: Date, deliverable?: any) {
     pointsPossible: a.points_possible ?? null,
     htmlUrl: a.html_url ?? null,
     submissionTypes: Array.isArray(a.submission_types) ? a.submission_types : [],
+    allowedExtensions: Array.isArray(a.allowed_extensions) ? a.allowed_extensions : [],
     workflowState: a.workflow_state ?? 'unsubmitted',
     submittedAt: a.submitted_at ?? null,
     score: typeof a.score === 'number' ? a.score : null,
@@ -914,7 +921,106 @@ r.post(
         return;
       }
 
-      const result = await submitAssignmentFilesToCanvas(cid, aid, parsedFiles, tokenRes.token, {
+      // Consulta as extensões permitidas direto no Canvas (com fallback para o banco)
+      let allowedExtensions: string[] = [];
+      try {
+        const liveAssignment = await getCourseAssignment(cid, aid, tokenRes.token, {
+          onUnauthorized: () => markCanvasToken401(db),
+        });
+        if (Array.isArray(liveAssignment?.allowed_extensions)) {
+          allowedExtensions = liveAssignment.allowed_extensions
+            .map((ext) => String(ext || '').trim().toLowerCase().replace(/^\./, ''))
+            .filter(Boolean);
+          await db
+            .collection('canvas_assignments')
+            .updateOne({ course_id: cid, canvas_id: aid }, { $set: { allowed_extensions: allowedExtensions } });
+        }
+      } catch (fetchErr) {
+        if (fetchErr instanceof CanvasApiError && fetchErr.status === 401) {
+          throw fetchErr;
+        }
+        const existingDoc = await db.collection('canvas_assignments').findOne(
+          { course_id: cid, canvas_id: aid },
+          { projection: { allowed_extensions: 1 } }
+        );
+        if (Array.isArray(existingDoc?.allowed_extensions)) {
+          allowedExtensions = existingDoc.allowed_extensions
+            .map((ext: unknown) => String(ext || '').trim().toLowerCase().replace(/^\./, ''))
+            .filter(Boolean);
+        }
+      }
+
+      const getExt = (filename: string): string => {
+        const dotIdx = filename.lastIndexOf('.');
+        return dotIdx >= 0 ? filename.slice(dotIdx + 1).trim().toLowerCase() : '';
+      };
+      const replaceExt = (filename: string, newExt: string): string => {
+        const dotIdx = filename.lastIndexOf('.');
+        const base = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+        return `${base}.${newExt}`;
+      };
+      const isPdfKitImage = (buf: Buffer): boolean => {
+        if (buf.length < 4) return false;
+        const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+        return isJpeg || isPng;
+      };
+
+      let filesToUpload = parsedFiles;
+      let convertedToPdf = false;
+      let conversionNote: string | undefined;
+
+      if (allowedExtensions.length > 0) {
+        const allowedSet = new Set(allowedExtensions);
+        const keptFiles: Array<{ name: string; mimeType: string; buffer: Buffer }> = [];
+        const imagesToConvert: Array<{ name: string; buffer: Buffer }> = [];
+        const disallowedNames: string[] = [];
+
+        for (const f of parsedFiles) {
+          const ext = getExt(f.name);
+          if (ext && allowedSet.has(ext)) {
+            keptFiles.push(f);
+          } else if (ext === 'jpeg' && allowedSet.has('jpg')) {
+            keptFiles.push({ ...f, name: replaceExt(f.name, 'jpg'), mimeType: 'image/jpeg' });
+          } else if (ext === 'jpg' && allowedSet.has('jpeg')) {
+            keptFiles.push({ ...f, name: replaceExt(f.name, 'jpeg'), mimeType: 'image/jpeg' });
+          } else if (allowedSet.has('pdf') && isPdfKitImage(f.buffer)) {
+            imagesToConvert.push({ name: f.name, buffer: f.buffer });
+          } else {
+            disallowedNames.push(f.name);
+          }
+        }
+
+        if (disallowedNames.length > 0) {
+          const extList = allowedExtensions.map((e) => `.${e}`).join(', ');
+          res.status(400).json({
+            error: `Tipo de arquivo não permitido neste trabalho: ${disallowedNames.join(', ')}. Extensões aceitas pelo Canvas: ${extList}.`,
+          });
+          return;
+        }
+
+        if (imagesToConvert.length > 0) {
+          const pdfBuffer = await convertImagesToPdfBuffer(imagesToConvert);
+          const pdfName =
+            imagesToConvert.length === 1
+              ? replaceExt(imagesToConvert[0].name, 'pdf')
+              : `${replaceExt(imagesToConvert[0].name, 'pdf').replace(/\.pdf$/i, '')}-anexos.pdf`;
+          keptFiles.push({
+            name: pdfName,
+            mimeType: 'application/pdf',
+            buffer: pdfBuffer,
+          });
+          convertedToPdf = true;
+          conversionNote =
+            imagesToConvert.length === 1
+              ? `Imagem "${imagesToConvert[0].name}" convertida automaticamente para PDF (${pdfName}).`
+              : `${imagesToConvert.length} imagens convertidas automaticamente para PDF (${pdfName}).`;
+        }
+
+        filesToUpload = keptFiles;
+      }
+
+      const result = await submitAssignmentFilesToCanvas(cid, aid, filesToUpload, tokenRes.token, {
         comment: typeof comment === 'string' ? comment : undefined,
         onUnauthorized: () => markCanvasToken401(db),
       });
@@ -938,6 +1044,8 @@ r.post(
         workflowState: result.workflow_state,
         attempt: result.attempt,
         attachments: result.attachments,
+        convertedToPdf,
+        conversionNote,
       });
     } catch (err) {
       if (err instanceof CanvasApiError) {

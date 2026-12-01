@@ -254,6 +254,7 @@ export interface CanvasAssignmentApi {
   points_possible?: number | null;
   html_url?: string | null;
   submission_types?: string[];
+  allowed_extensions?: string[];
   group_category_id?: number | null;
   quiz_id?: number | null;
   is_quiz_assignment?: boolean;
@@ -364,6 +365,19 @@ export function listCourseAssignments(
 ): Promise<CanvasAssignmentApi[]> {
   return canvasGetAll<CanvasAssignmentApi>(
     `/api/v1/courses/${courseId}/assignments?include[]=submission&include[]=submission_comments&include[]=rubric_assessment&per_page=100`,
+    token,
+    opts
+  );
+}
+
+export function getCourseAssignment(
+  courseId: number,
+  assignmentId: number,
+  token: string,
+  opts?: CanvasRequestOptions
+): Promise<CanvasAssignmentApi> {
+  return canvasGetOne<CanvasAssignmentApi>(
+    `/api/v1/courses/${courseId}/assignments/${assignmentId}`,
     token,
     opts
   );

@@ -447,3 +447,39 @@ export function generateHandwrittenPrintHtml(input: {
 </body>
 </html>`;
 }
+
+export async function convertImagesToPdfBuffer(
+  images: Array<{ name: string; buffer: Buffer }>
+): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'A4',
+      margin: 28,
+      autoFirstPage: false,
+      info: {
+        Title: images.length === 1 ? images[0].name : 'Anexo de Imagens',
+      },
+    });
+    const chunks: Buffer[] = [];
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const margin = 28;
+    try {
+      for (const img of images) {
+        doc.addPage({ size: 'A4', margin });
+        const maxW = doc.page.width - margin * 2;
+        const maxH = doc.page.height - margin * 2;
+        doc.image(img.buffer, margin, margin, {
+          fit: [maxW, maxH],
+          align: 'center',
+          valign: 'center',
+        });
+      }
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}

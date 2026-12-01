@@ -115,6 +115,7 @@ interface PucAssignment {
   pointsPossible: number | null;
   htmlUrl: string | null;
   submissionTypes: string[];
+  allowedExtensions?: string[];
   workflowState: string;
   submittedAt: string | null;
   score: number | null;
@@ -2682,6 +2683,8 @@ export default function PagePUC() {
                           submittedAt: string;
                           workflowState: string;
                           attachments?: AssignmentAttachment[];
+                          convertedToPdf?: boolean;
+                          conversionNote?: string;
                         }>(`/puc/${openAssignment.courseId}/assignments/${openAssignment.id}/submit`, {
                           method: 'POST',
                           body: JSON.stringify({
@@ -2690,7 +2693,11 @@ export default function PagePUC() {
                             files: encodedFiles,
                           }),
                         });
-                        setSubmitSuccess('Anexo enviado para o Canvas com sucesso!');
+                        setSubmitSuccess(
+                          resp.conversionNote
+                            ? `Anexo enviado para o Canvas com sucesso! ${resp.conversionNote}`
+                            : 'Anexo enviado para o Canvas com sucesso!'
+                        );
                         setSubmitFiles([]);
                         setSubmitComment('');
                         setOpenAssignment((prev) =>
@@ -2706,9 +2713,14 @@ export default function PagePUC() {
                         );
                         void loadBaseData();
                       } catch (err) {
-                        setSubmitError(
-                          err instanceof Error ? err.message : 'Erro ao enviar anexo para o Canvas.'
-                        );
+                        let msg = err instanceof Error ? err.message : 'Erro ao enviar anexo para o Canvas.';
+                        try {
+                          const parsed = JSON.parse(msg);
+                          if (parsed && typeof parsed.error === 'string') msg = parsed.error;
+                        } catch {
+                          // mantém mensagem original
+                        }
+                        setSubmitError(msg);
                       } finally {
                         setSubmittingCanvas(false);
                       }
@@ -2719,6 +2731,21 @@ export default function PagePUC() {
                     </div>
                     <p className="puc-muted" style={{ margin: '4px 0 10px' }}>
                       Envio manual direto para a PUC Minas. Máximo 5 arquivos (25 MB no total).
+                      {openAssignment.allowedExtensions && openAssignment.allowedExtensions.length > 0 && (
+                        <>
+                          {' '}
+                          Extensões aceitas:{' '}
+                          <strong>
+                            {openAssignment.allowedExtensions.map((ext) => `.${ext}`).join(', ')}
+                          </strong>
+                          {openAssignment.allowedExtensions.includes('pdf') &&
+                            !openAssignment.allowedExtensions.includes('jpg') &&
+                            !openAssignment.allowedExtensions.includes('jpeg') && (
+                              <> (imagens JPG/PNG são convertidas automaticamente para PDF)</>
+                            )}
+                          .
+                        </>
+                      )}
                     </p>
                     <input
                       type="file"

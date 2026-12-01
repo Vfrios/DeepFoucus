@@ -265,6 +265,9 @@ async function syncSingleCourse(
           const missing = Boolean(sub?.missing);
           const excused = Boolean(sub?.excused);
           const submissionTypes = Array.isArray(a.submission_types) ? a.submission_types : [];
+          const allowedExtensions = Array.isArray(a.allowed_extensions)
+            ? a.allowed_extensions.map((ext) => String(ext || '').trim().toLowerCase().replace(/^\./, '')).filter(Boolean)
+            : [];
           if (typeof a.points_possible === 'number' && a.points_possible > 0) {
             pointsAssignmentsCount += 1;
           }
@@ -387,6 +390,7 @@ async function syncSingleCourse(
                   points_possible: typeof a.points_possible === 'number' ? a.points_possible : null,
                   html_url: a.html_url || `${baseUrl}/courses/${courseId}/assignments/${a.id}`,
                   submission_types: submissionTypes,
+                  allowed_extensions: allowedExtensions,
                   group_category_id: typeof a.group_category_id === 'number' ? a.group_category_id : null,
                   quiz_id: typeof a.quiz_id === 'number' ? a.quiz_id : null,
                   is_quiz_assignment: Boolean(a.is_quiz_assignment),
