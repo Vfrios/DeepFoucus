@@ -760,33 +760,70 @@ export default function PagePUC() {
 
   const MAX_AI_TURNS = 3;
   const [selectedAiCourseId, setSelectedAiCourseId] = useState<number | null>(null);
+  const [editingInlineSigla, setEditingInlineSigla] = useState(false);
+  const [inlineSiglaDraft, setInlineSiglaDraft] = useState('');
+  const [savingInlineSigla, setSavingInlineSigla] = useState(false);
   const aiTurnsUsed = chatHistory.filter((t) => !t.error).length;
   const aiLimitReached = aiTurnsUsed >= MAX_AI_TURNS;
 
-  const aiCoursePills = useMemo(() => {
+  const getCourseSigla = (c: PucCourse): string => {
     const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'em', 'para', 'com', 'a', 'o', 'as', 'os', 'na', 'no']);
-    const getSigla = (c: PucCourse): string => {
-      const custom = (c.aliases || []).map((s) => s.trim()).filter(Boolean);
-      if (custom.length > 0) {
-        return [...custom].sort((a, b) => a.length - b.length)[0].toUpperCase().slice(0, 6);
-      }
-      const autoShort = (c.autoAliases || [])
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && s.length <= 6 && !/\s/.test(s));
-      if (autoShort.length > 0) {
-        return autoShort[0].toUpperCase();
-      }
-      const words = c.name
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .split(/[^A-Za-z0-9]+/)
-        .filter((w) => w.length > 0 && !STOP.has(w.toLowerCase()));
-      const initials = words.map((w) => w[0].toUpperCase()).join('').slice(0, 5);
-      return initials || c.name.slice(0, 4).toUpperCase();
-    };
+    const custom = (c.aliases || []).map((s) => s.trim()).filter(Boolean);
+    if (custom.length > 0) {
+      return custom[0].toUpperCase().slice(0, 10);
+    }
+    const autoShort = (c.autoAliases || [])
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s.length <= 6 && !/\s/.test(s));
+    if (autoShort.length > 0) {
+      return autoShort[0].toUpperCase();
+    }
+    const words = c.name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .split(/[^A-Za-z0-9]+/)
+      .filter((w) => w.length > 0 && !STOP.has(w.toLowerCase()));
+    const initials = words.map((w) => w[0].toUpperCase()).join('').slice(0, 5);
+    return initials || c.name.slice(0, 4).toUpperCase();
+  };
+
+  const handleCommitInlineSigla = async (course: PucCourse, rawValue: string) => {
+    setEditingInlineSigla(false);
+    const cleaned = rawValue.trim().toUpperCase().slice(0, 10);
+    const currentSigla = getCourseSigla(course);
+    const existingCustom = (course.aliases || []).map((s) => s.trim()).filter(Boolean);
+
+    let nextAliases: string[];
+    if (!cleaned) {
+      // Limpar volta para a sigla automática (remove o apelido principal anterior se existir)
+      if (existingCustom.length === 0) return;
+      nextAliases = existingCustom.slice(1);
+    } else {
+      if (cleaned === currentSigla && existingCustom[0]?.toUpperCase() === cleaned) return;
+      const rest = existingCustom.filter((a) => a.toUpperCase() !== cleaned);
+      nextAliases = [cleaned, ...rest];
+    }
+
+    setSavingInlineSigla(true);
+    try {
+      const updated = await api<{ id: number; aliases: string[] }>(`/puc/courses/${course.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ aliases: nextAliases }),
+      });
+      setCourses((prev) =>
+        prev.map((c) => (c.id === updated.id ? { ...c, aliases: updated.aliases } : c))
+      );
+    } catch (err) {
+      setInitError(extractApiError(err, 'Erro ao atualizar sigla da matéria.'));
+    } finally {
+      setSavingInlineSigla(false);
+    }
+  };
+
+  const aiCoursePills = useMemo(() => {
     return courses
       .filter((c) => !c.hidden)
-      .map((c) => ({ id: c.id, name: c.name, sigla: getSigla(c) }));
+      .map((c) => ({ id: c.id, name: c.name, sigla: getCourseSigla(c) }));
   }, [courses]);
 
   const handleAskQuestion = async (questionText: string) => {
@@ -2039,7 +2076,64 @@ export default function PagePUC() {
               <>
                 <div className="puc-detail-header">
                   <div>
-                    <span className="puc-course-chip">{selectedCourse.termName}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <span className="puc-course-chip">{selectedCourse.termName}</span>
+                      {editingInlineSigla ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={10}
+                          aria-label="Editar sigla da matéria"
+                          placeholder="Sigla"
+                          value={inlineSiglaDraft}
+                          onChange={(e) => setInlineSiglaDraft(e.target.value.toUpperCase())}
+                          onBlur={() => void handleCommitInlineSigla(selectedCourse, inlineSiglaDraft)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              setEditingInlineSigla(false);
+                            }
+                          }}
+                          style={{
+                            width: Math.max(46, inlineSiglaDraft.length * 9 + 18),
+                            fontSize: '0.72rem',
+                            lineHeight: 1.2,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            border: '1px solid var(--accent, #6366f1)',
+                            background: 'rgba(99,102,241,0.12)',
+                            color: 'inherit',
+                            fontWeight: 600,
+                            outline: 'none',
+                          }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={savingInlineSigla}
+                          title="Clique para editar a sigla da matéria (salva automaticamente)"
+                          onClick={() => {
+                            setInlineSiglaDraft(getCourseSigla(selectedCourse));
+                            setEditingInlineSigla(true);
+                          }}
+                          style={{
+                            fontSize: '0.72rem',
+                            lineHeight: 1.2,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            border: '1px dashed rgba(255,255,255,0.2)',
+                            background: 'transparent',
+                            color: 'var(--muted, #9ca3af)',
+                            fontWeight: 600,
+                            cursor: 'text',
+                            opacity: savingInlineSigla ? 0.5 : 0.85,
+                          }}
+                        >
+                          {getCourseSigla(selectedCourse)}
+                        </button>
+                      )}
+                    </div>
                     <h2 className="puc-detail-title">{selectedCourse.name}</h2>
                   </div>
                   <div className="puc-detail-header-actions">
