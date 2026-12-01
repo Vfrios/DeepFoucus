@@ -421,6 +421,7 @@ function scoreTextMatch(
 
   for (const ph of primary.phrases) {
     if (hasWord(titleNorm, ph)) score += 14;
+    else if (ph.length >= 5 && titleNorm.includes(ph)) score += 8;
     else if (hasWord(bodyNorm, ph)) score += 7;
   }
   for (const term of primary.terms) {
@@ -528,10 +529,24 @@ async function selectContextWithoutAI(
   }
 
   const primaryKw = extractSearchKeywords(question, courseAliasTerms);
-  const historyQuestionsText = history.map((h) => h.question).join(' ');
-  const secondaryKw = historyQuestionsText
-    ? extractSearchKeywords(historyQuestionsText, courseAliasTerms)
+  const historyCombinedText = history.map((h) => `${h.question} ${h.answer}`).join(' ');
+  const secondaryKw = historyCombinedText
+    ? extractSearchKeywords(historyCombinedText, courseAliasTerms)
     : { phrases: [], terms: [] };
+
+  // Extrai IDs de trabalhos e arquivos já citados nas respostas anteriores para manter continuidade exata
+  const historyAssignmentIds = new Set<number>();
+  const historyFileIds = new Set<number>();
+  for (const h of history) {
+    for (const m of h.answer.matchAll(/\/assignments\/(\d+)/gi)) {
+      const id = Number(m[1]);
+      if (Number.isSafeInteger(id) && id > 0) historyAssignmentIds.add(id);
+    }
+    for (const m of h.answer.matchAll(/\/files\/(\d+)/gi)) {
+      const id = Number(m[1]);
+      if (Number.isSafeInteger(id) && id > 0) historyFileIds.add(id);
+    }
+  }
 
   const allKeywords = Array.from(
     new Set([...primaryKw.phrases, ...primaryKw.terms, ...secondaryKw.phrases, ...secondaryKw.terms])
@@ -542,7 +557,15 @@ async function selectContextWithoutAI(
       ? courses.map((c) => Number(c.canvas_id))
       : visibleCourses.map((c) => Number(c.canvas_id));
 
-  if (scopeIds.length === 0 || (primaryKw.phrases.length === 0 && primaryKw.terms.length === 0 && secondaryKw.phrases.length === 0 && secondaryKw.terms.length === 0)) {
+  if (
+    scopeIds.length === 0 ||
+    (primaryKw.phrases.length === 0 &&
+      primaryKw.terms.length === 0 &&
+      secondaryKw.phrases.length === 0 &&
+      secondaryKw.terms.length === 0 &&
+      historyAssignmentIds.size === 0 &&
+      historyFileIds.size === 0)
+  ) {
     return {
       courses,
       courseSource,
@@ -568,13 +591,17 @@ async function selectContextWithoutAI(
 
   const scoredAssignments = assignments
     .map((d) => {
+      const cid = Number(d.canvas_id);
       const titleNorm = normalizeText(String(d.name || ''));
       const bodyNorm = normalizeText(stripHtmlShort(d.description, 2500));
-      const score = scoreTextMatch(titleNorm, bodyNorm, primaryKw, secondaryKw);
+      let score = scoreTextMatch(titleNorm, bodyNorm, primaryKw, secondaryKw);
+      if (historyAssignmentIds.has(cid)) {
+        score += 20;
+      }
       const st = classifyDeliveryStatus(d as any, now);
       return {
         courseId: Number(d.course_id),
-        id: Number(d.canvas_id),
+        id: cid,
         curso: String(d.course_name || courseNameById.get(Number(d.course_id)) || ''),
         nome: String(d.name || ''),
         status: DELIVERY_STATUS_LABEL[st],
@@ -627,12 +654,16 @@ async function selectContextWithoutAI(
 
   const scoredFiles = files
     .map((d) => {
+      const fid = Number(d.canvas_id);
       const titleNorm = normalizeText(String(d.display_name || ''));
       const bodyNorm = normalizeText(String(d.origin_path || ''));
-      const score = scoreTextMatch(titleNorm, bodyNorm, primaryKw, secondaryKw);
+      let score = scoreTextMatch(titleNorm, bodyNorm, primaryKw, secondaryKw);
+      if (historyFileIds.has(fid)) {
+        score += 20;
+      }
       return {
         courseId: Number(d.course_id),
-        id: Number(d.canvas_id),
+        id: fid,
         curso: courseNameById.get(Number(d.course_id)) || String(d.course_id),
         nome: String(d.display_name || ''),
         pasta: String(d.origin_path || ''),
@@ -1198,13 +1229,71 @@ export async function askCanvasAI(
     return JSON.stringify({ erro: `Ferramenta desconhecida: ${name}` });
   };
 
+  // Pré-leitura leve em memória (sem salvar no banco) dos 1-2 anexos mais relevantes (MD/TXT/PDF/DOCX/código)
+  const preReadCandidates: Array<{ fileId: number; label: string }> = [];
+  const seenPreRead = new Set<number>();
+  const addPreRead = (fileId: number, label: string) => {
+    if (seenPreRead.has(fileId) || preReadCandidates.length >= 2) return;
+    seenPreRead.add(fileId);
+    preReadCandidates.push({ fileId, label });
+  };
+
+  for (const a of preSelection.topAssignments.slice(0, 2)) {
+    if (a.score >= 6 && a.anexos.length > 0) {
+      for (const ax of a.anexos) addPreRead(ax.fileId, `${a.nome} — ${ax.label}`);
+    }
+  }
+  for (const f of preSelection.topFiles.slice(0, 2)) {
+    if (f.score >= 10) addPreRead(f.id, f.nome);
+  }
+
+  const anexosLidosEmMemoria: Array<{ id: number; nome: string; tipo: string; texto: string }> = [];
+  if (preReadCandidates.length > 0) {
+    try {
+      const tokenRes = await getCanvasToken(db);
+      if (tokenRes.token) {
+        const readResults = await Promise.all(
+          preReadCandidates.map(async (cand) => {
+            try {
+              const { attachment } = await downloadAndExtractCanvasAttachment(
+                cand.fileId,
+                cand.label,
+                'application/octet-stream',
+                tokenRes.token!,
+                () => markCanvasToken401(db),
+                { includeVision: false }
+              );
+              if (attachment.text && attachment.text.trim()) {
+                return {
+                  id: cand.fileId,
+                  nome: attachment.name || cand.label,
+                  tipo: attachment.contentType,
+                  texto: attachment.text.slice(0, 10_000),
+                };
+              }
+            } catch {
+              // ignora falha individual de anexo na pré-leitura
+            }
+            return null;
+          })
+        );
+        for (const r of readResults) {
+          if (r) anexosLidosEmMemoria.push(r);
+        }
+      }
+    } catch {
+      // fallback silencioso — a IA ainda pode chamar ler_arquivo
+    }
+  }
+
   // Monta bloco determinístico pré-selecionado sem IA para guiar o modelo no curso e itens certos
   const hasPreSelection =
     preSelection.courses.length > 0 ||
     preSelection.topAssignments.length > 0 ||
     preSelection.topAnnouncements.length > 0 ||
     preSelection.topPages.length > 0 ||
-    preSelection.topFiles.length > 0;
+    preSelection.topFiles.length > 0 ||
+    anexosLidosEmMemoria.length > 0;
 
   const userTurnContent = hasPreSelection
     ? [
@@ -1222,6 +1311,7 @@ export async function askCanvasAI(
           avisosMaisRelevantes: preSelection.topAnnouncements,
           paginasMaisRelevantes: preSelection.topPages,
           arquivosMaisRelevantes: preSelection.topFiles,
+          anexosLidosEmMemoria,
         }),
       ].join('\n')
     : question;
