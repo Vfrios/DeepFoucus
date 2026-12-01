@@ -790,18 +790,15 @@ export default function PagePUC() {
   const handleCommitInlineSigla = async (course: PucCourse, rawValue: string) => {
     setEditingInlineSigla(false);
     const cleaned = rawValue.trim().toUpperCase().slice(0, 10);
-    const currentSigla = getCourseSigla(course);
     const existingCustom = (course.aliases || []).map((s) => s.trim()).filter(Boolean);
 
     let nextAliases: string[];
     if (!cleaned) {
-      // Limpar volta para a sigla automática (remove o apelido principal anterior se existir)
       if (existingCustom.length === 0) return;
-      nextAliases = existingCustom.slice(1);
+      nextAliases = [];
     } else {
-      if (cleaned === currentSigla && existingCustom[0]?.toUpperCase() === cleaned) return;
-      const rest = existingCustom.filter((a) => a.toUpperCase() !== cleaned);
-      nextAliases = [cleaned, ...rest];
+      if (existingCustom.length === 1 && existingCustom[0].toUpperCase() === cleaned) return;
+      nextAliases = [cleaned];
     }
 
     setSavingInlineSigla(true);
@@ -1568,16 +1565,17 @@ export default function PagePUC() {
                         disabled={aiBusy}
                         onClick={() => setSelectedAiCourseId((prev) => (prev === c.id ? null : c.id))}
                         style={{
-                          fontSize: '0.7rem',
+                          fontSize: '0.73rem',
                           lineHeight: 1.2,
-                          padding: '2px 7px',
+                          letterSpacing: '0.03em',
+                          padding: '2px 8px',
                           borderRadius: 999,
-                          border: active ? '1px solid var(--accent, #6366f1)' : '1px solid rgba(255,255,255,0.14)',
-                          background: active ? 'rgba(99,102,241,0.18)' : 'transparent',
-                          color: active ? 'inherit' : 'var(--muted, #9ca3af)',
-                          fontWeight: active ? 600 : 500,
+                          border: active ? '1px solid var(--accent, #6366f1)' : '1px solid rgba(255,255,255,0.28)',
+                          background: active ? 'rgba(99,102,241,0.24)' : 'rgba(255,255,255,0.06)',
+                          color: 'inherit',
+                          fontWeight: active ? 700 : 600,
                           cursor: 'pointer',
-                          opacity: active ? 1 : 0.78,
+                          opacity: active ? 1 : 0.92,
                         }}
                       >
                         {c.sigla}
@@ -1988,9 +1986,10 @@ export default function PagePUC() {
                   <ul className="puc-course-list">
                     {termCourses.map((course) => {
                       const active = course.id === selectedCourseId;
-                      const allAliases = Array.from(
-                        new Set([...(course.aliases || []), ...(course.autoAliases || [])])
-                      );
+                      const allAliases =
+                        course.aliases && course.aliases.length > 0
+                          ? course.aliases
+                          : course.autoAliases || [];
                       const isEditingAlias = editingAliasCourseId === course.id;
                       return (
                         <li
@@ -2118,16 +2117,17 @@ export default function PagePUC() {
                             setEditingInlineSigla(true);
                           }}
                           style={{
-                            fontSize: '0.72rem',
+                            fontSize: '0.73rem',
                             lineHeight: 1.2,
-                            padding: '2px 7px',
+                            letterSpacing: '0.03em',
+                            padding: '2px 8px',
                             borderRadius: 999,
-                            border: '1px dashed rgba(255,255,255,0.2)',
-                            background: 'transparent',
-                            color: 'var(--muted, #9ca3af)',
+                            border: '1px dashed rgba(255,255,255,0.34)',
+                            background: 'rgba(255,255,255,0.06)',
+                            color: 'inherit',
                             fontWeight: 600,
                             cursor: 'text',
-                            opacity: savingInlineSigla ? 0.5 : 0.85,
+                            opacity: savingInlineSigla ? 0.5 : 0.94,
                           }}
                         >
                           {getCourseSigla(selectedCourse)}
