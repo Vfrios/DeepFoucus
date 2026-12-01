@@ -453,6 +453,7 @@ export default function PucWorkAssistantModal({
   const [myProjectInput, setMyProjectInput] = useState('');
   const [savingProject, setSavingProject] = useState(false);
   const [provider, setProvider] = useState<'auto' | 'gemini' | 'groq' | 'openrouter'>('auto');
+  const [textSize, setTextSize] = useState<'grande' | 'medio' | 'pequeno' | 'curto'>('medio');
   const [customInstructions, setCustomInstructions] = useState('');
 
   // Etapa 1: Entendimento ("O que entendi") obrigatória antes de gerar
@@ -644,6 +645,7 @@ export default function PucWorkAssistantModal({
           confirmedDivergence,
           manualStatement: manualStatement.trim() || undefined,
           provider,
+          textSize,
           instructions: customInstructions,
           studentName,
           groupMembers: understanding.isGroup ? parsedGroupMembers : [],
@@ -1177,6 +1179,17 @@ export default function PucWorkAssistantModal({
                             <option value="gemini">Gemini</option>
                             <option value="groq">Groq</option>
                             <option value="openrouter">OpenRouter</option>
+                          </select>
+                          <select
+                            aria-label="Tamanho do texto"
+                            value={textSize}
+                            onChange={(e) => setTextSize(e.target.value as 'grande' | 'medio' | 'pequeno' | 'curto')}
+                            disabled={generating || analyzing}
+                          >
+                            <option value="curto">Texto: Curto</option>
+                            <option value="pequeno">Texto: Pequeno</option>
+                            <option value="medio">Texto: Médio</option>
+                            <option value="grande">Texto: Grande</option>
                           </select>
                           <button
                             type="button"

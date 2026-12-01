@@ -1682,6 +1682,11 @@ export function createPucAssistantRouter(
       });
 
       const preferredProvider = parseProvider(req.body?.provider);
+      const rawTextSize = req.body?.textSize;
+      const textSize: 'grande' | 'medio' | 'pequeno' | 'curto' =
+        rawTextSize === 'grande' || rawTextSize === 'medio' || rawTextSize === 'pequeno' || rawTextSize === 'curto'
+          ? rawTextSize
+          : 'medio';
       const customInstructions =
         typeof req.body?.instructions === 'string' ? req.body.instructions.trim().slice(0, 1500) : '';
 
@@ -1690,6 +1695,7 @@ export function createPucAssistantRouter(
         visionImages: visionPages,
         preferredProvider,
         customInstructions,
+        textSize,
       });
 
       const prevVersions = Array.isArray(existingDeliverable?.versions) ? existingDeliverable.versions : [];
