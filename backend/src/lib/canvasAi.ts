@@ -2,6 +2,8 @@ import OpenAI from 'openai';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import type { Db } from 'mongodb';
 import { resolveAvailableModels } from './aiModels';
+import { getCanvasToken, markCanvasToken401 } from './canvasAuth';
+import { downloadAndExtractCanvasAttachment } from './pucAssistantAi';
 import {
   classifyDeliveryStatus,
   DELIVERY_STATUS_LABEL,
@@ -11,7 +13,7 @@ import {
   resolveCoursesByQuery,
 } from './canvasUtils';
 
-const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_ROUNDS = 8;
 const DEFAULT_BASE_URL = 'https://api.groq.com/openai/v1';
 export const MAX_CONVERSATION_TURNS = 3;
 
@@ -147,6 +149,41 @@ function escapeRegex(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function extractCanvasFileRefsFromHtml(
+  html: string | null | undefined
+): Array<{ fileId: number; label: string }> {
+  if (!html) return [];
+  const found = new Map<number, string>();
+
+  // 1) <a ... href=".../files/12345..." ...>Texto</a>
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(html)) !== null) {
+    const attrs = m[1] || '';
+    const innerText = stripHtmlShort(m[2] || '', 120);
+    const idMatch = attrs.match(/\/files\/(\d+)/i);
+    if (idMatch) {
+      const fid = Number(idMatch[1]);
+      if (Number.isSafeInteger(fid) && fid > 0 && !found.has(fid)) {
+        found.set(fid, innerText || `Arquivo ${fid}`);
+      }
+    }
+  }
+
+  // 2) Fallback: qualquer referência direta /files/12345 no HTML
+  const looseRe = /\/files\/(\d+)/gi;
+  while ((m = looseRe.exec(html)) !== null) {
+    const fid = Number(m[1]);
+    if (Number.isSafeInteger(fid) && fid > 0 && !found.has(fid)) {
+      found.set(fid, `Arquivo ${fid}`);
+    }
+  }
+
+  return Array.from(found.entries())
+    .slice(0, 10)
+    .map(([fileId, label]) => ({ fileId, label }));
+}
+
 function nowSaoPauloLabel(now = new Date()): string {
   return new Intl.DateTimeFormat('pt-BR', {
     timeZone: 'America/Sao_Paulo',
@@ -168,9 +205,10 @@ function buildSystemPrompt(now: Date): string {
     '1. Responda SEMPRE em português, de forma clara, direta e respondendo EXATAMENTE ao que o aluno perguntou logo no início (ex.: se perguntou se já dividiu os grupos, comece dizendo claramente "Sim, ..." ou "Não há registro de divisão de grupos...").',
     '2. INVESTIGUE A FUNDO ANTES DE RESPONDER: nunca responda apenas listando títulos quando o aluno perguntar detalhes, regras, como vai ser uma atividade/avaliação, divisão de grupos, avisos/mensagens do professor, contexto de projetos ou relação entre tarefas passadas, atuais e futuras.',
     '   - Use `listar_trabalhos` para encontrar trabalhos relevantes (passados, atuais e futuros).',
-    '   - Chame `detalhe_trabalho` nos trabalhos encontrados para ler o enunciado completo (regras, critérios, grupos, dependências entre partes do projeto).',
-    '   - Chame também `buscar_avisos`, `buscar_paginas` e, quando útil, `listar_arquivos` no curso para checar comunicados, cronogramas, divisão de grupos ou arquivos relacionados.',
-    '   - Só diga que uma informação não existe depois de consultar os detalhes do trabalho + avisos + páginas do curso, informando brevemente o que foi verificado.',
+    '   - Chame `detalhe_trabalho` nos trabalhos encontrados para ler o enunciado completo (regras, critérios, grupos, dependências e links de arquivos anexados).',
+    '   - SEMPRE que houver um arquivo/PDF/DOCX relevante (em `anexos` do trabalho ou em `listar_arquivos` / `arquivosMaisRelevantes`), CHAME `ler_arquivo` com o `id` do arquivo para abrir e ler o conteúdo real em memória antes de responder! Nunca diga que "a informação pode estar em um anexo" sem antes tentar abrir e ler o arquivo com `ler_arquivo`.',
+    '   - Chame também `buscar_avisos`, `buscar_paginas` e `listar_arquivos` no curso para checar comunicados, cronogramas, divisão de grupos ou arquivos relacionados.',
+    '   - Só diga que uma informação não existe depois de consultar detalhes do trabalho + ler os arquivos relevantes (`ler_arquivo`) + avisos + páginas do curso, informando brevemente o que foi verificado.',
     '3. Responda EXCLUSIVAMENTE com base nos dados retornados pelas ferramentas ou fornecidos na consulta.',
     '4. NUNCA invente prazos, datas, notas, grupos ou links. Se um trabalho não tiver prazo, diga "Sem prazo".',
     '5. Para cada item citado, informe nome, curso, prazo (em America/Sao_Paulo), status e inclua o link markdown [Abrir no Canvas](URL) quando houver htmlUrl.',
@@ -267,6 +305,22 @@ const TOOLS: ChatCompletionTool[] = [
           curso: { type: 'string', description: 'Nome parcial ou apelido/sigla do curso.' },
           texto: { type: 'string', description: 'Termo de busca no nome do arquivo ou pasta.' },
         },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ler_arquivo',
+      description:
+        'Abre, baixa e lê em memória o conteúdo textual de um arquivo do Canvas (PDF, DOCX, TXT, MD, código) pelo seu id numérico (fileId). Não salva nada no banco. Use sempre que precisar ler especificações, enunciados, divisões de grupo ou regras dentro de anexos.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'number', description: 'ID numérico do arquivo no Canvas (fileId / canvas_id).' },
+        },
+        required: ['id'],
         additionalProperties: false,
       },
     },
@@ -387,7 +441,7 @@ function scoreTextMatch(
 
 interface DeterministicPreSelection {
   courses: any[];
-  courseSource: 'pergunta_atual' | 'historico_conversa' | 'itens_encontrados' | 'nenhum';
+  courseSource: 'selecao_manual' | 'pergunta_atual' | 'historico_conversa' | 'itens_encontrados' | 'nenhum';
   keywords: string[];
   topAssignments: Array<{
     id: number;
@@ -396,6 +450,7 @@ interface DeterministicPreSelection {
     status: string;
     prazo: string;
     descricaoTexto: string;
+    anexos: Array<{ fileId: number; label: string }>;
     htmlUrl: string | null;
     score: number;
   }>;
@@ -415,6 +470,7 @@ interface DeterministicPreSelection {
     score: number;
   }>;
   topFiles: Array<{
+    id: number;
     curso: string;
     nome: string;
     pasta: string;
@@ -429,11 +485,20 @@ async function selectContextWithoutAI(
   question: string,
   history: AskHistoryTurn[],
   visibleCourses: any[],
-  now: Date
+  now: Date,
+  forcedCourseId?: number
 ): Promise<DeterministicPreSelection> {
-  let courses = extractCourseHintFromQuestion(question, visibleCourses);
-  let courseSource: DeterministicPreSelection['courseSource'] =
-    courses.length > 0 ? 'pergunta_atual' : 'nenhum';
+  const forcedCourse =
+    typeof forcedCourseId === 'number' && Number.isSafeInteger(forcedCourseId)
+      ? visibleCourses.find((c) => Number(c.canvas_id) === forcedCourseId) || null
+      : null;
+
+  let courses = forcedCourse ? [forcedCourse] : extractCourseHintFromQuestion(question, visibleCourses);
+  let courseSource: DeterministicPreSelection['courseSource'] = forcedCourse
+    ? 'selecao_manual'
+    : courses.length > 0
+      ? 'pergunta_atual'
+      : 'nenhum';
 
   // Se a pergunta atual não citou matéria, herda do histórico recente da conversa (sem IA)
   if (courses.length === 0 && history.length > 0) {
@@ -516,6 +581,7 @@ async function selectContextWithoutAI(
         prazo: formatSaoPauloDateTime(d.due_at),
         dueAtIso: d.due_at ? new Date(d.due_at).toISOString() : null,
         descricaoTexto: stripHtmlShort(d.description, 900),
+        anexos: extractCanvasFileRefsFromHtml(d.description),
         htmlUrl: (d.html_url as string | null) ?? null,
         score,
       };
@@ -566,6 +632,7 @@ async function selectContextWithoutAI(
       const score = scoreTextMatch(titleNorm, bodyNorm, primaryKw, secondaryKw);
       return {
         courseId: Number(d.course_id),
+        id: Number(d.canvas_id),
         curso: courseNameById.get(Number(d.course_id)) || String(d.course_id),
         nome: String(d.display_name || ''),
         pasta: String(d.origin_path || ''),
@@ -698,7 +765,8 @@ async function queryPendingDeterministic(
 export async function askCanvasAI(
   db: Db,
   question: string,
-  history: AskHistoryTurn[] = []
+  history: AskHistoryTurn[] = [],
+  forcedCourseId?: number
 ): Promise<AskCanvasResult> {
   const providerSpecs = getLlmProviderSpecs();
   const safeHistory = history
@@ -729,8 +797,23 @@ export async function askCanvasAI(
   };
 
   // ---- Pré-seleção determinística SEM IA (matéria + palavras-chave + herança do histórico) ----
-  const preSelection = await selectContextWithoutAI(db, question, safeHistory, visibleCourses, now);
+  const preSelection = await selectContextWithoutAI(
+    db,
+    question,
+    safeHistory,
+    visibleCourses,
+    now,
+    forcedCourseId
+  );
   const detectedCourseNames = preSelection.courses.map((c) => String(c.name || ''));
+
+  const allowedFileIds = new Set<number>();
+  for (const a of preSelection.topAssignments) {
+    for (const ax of a.anexos) allowedFileIds.add(ax.fileId);
+  }
+  for (const f of preSelection.topFiles) {
+    allowedFileIds.add(f.id);
+  }
 
   for (const ref of preSelection.matchedRefs) {
     pushRef(ref);
@@ -809,6 +892,13 @@ export async function askCanvasAI(
 
     const resolveIds = (curso?: string): { ids: number[]; matchedNames: string[]; ambiguous: boolean } => {
       if (!curso || !String(curso).trim()) {
+        if (preSelection.courseSource === 'selecao_manual' && preSelection.courses.length > 0) {
+          return {
+            ids: preSelection.courses.map((c) => Number(c.canvas_id)),
+            matchedNames: preSelection.courses.map((c) => String(c.name || '')),
+            ambiguous: false,
+          };
+        }
         return { ids: visibleIds, matchedNames: [], ambiguous: false };
       }
       const matches = resolveCoursesByQuery(visibleCourses as any, String(curso));
@@ -903,6 +993,8 @@ export async function askCanvasAI(
       });
       if (!doc) return JSON.stringify({ erro: 'Trabalho não encontrado.' });
       const st = classifyDeliveryStatus(doc as any, now);
+      const anexos = extractCanvasFileRefsFromHtml(doc.description);
+      for (const ax of anexos) allowedFileIds.add(ax.fileId);
       pushRef({
         kind: 'assignment',
         title: String(doc.name || ''),
@@ -922,6 +1014,7 @@ export async function askCanvasAI(
         pontos: doc.points_possible ?? null,
         tiposEntrega: doc.submission_types || [],
         descricaoTexto: stripHtmlShort(doc.description, 3500),
+        anexos,
         htmlUrl: doc.html_url ?? null,
       });
     }
@@ -1025,6 +1118,7 @@ export async function askCanvasAI(
       );
 
       for (const d of docs) {
+        allowedFileIds.add(Number(d.canvas_id));
         pushRef({
           kind: 'file',
           title: String(d.display_name || ''),
@@ -1043,6 +1137,61 @@ export async function askCanvasAI(
           pasta: d.origin_path,
           htmlUrl: d.html_url ?? null,
         })),
+      });
+    }
+
+    if (name === 'ler_arquivo') {
+      const fileId = Number(args.id);
+      if (!Number.isSafeInteger(fileId) || fileId <= 0) {
+        return JSON.stringify({ erro: 'id de arquivo inválido' });
+      }
+
+      const fileDoc = await db.collection('canvas_files').findOne({
+        canvas_id: fileId,
+        course_id: { $in: visibleIds },
+      });
+
+      if (!fileDoc && !allowedFileIds.has(fileId)) {
+        return JSON.stringify({ erro: 'Arquivo não encontrado nos seus cursos visíveis.' });
+      }
+
+      const tokenRes = await getCanvasToken(db);
+      if (!tokenRes.token) {
+        return JSON.stringify({ erro: 'Token do Canvas não configurado para abrir arquivos.' });
+      }
+
+      const displayName = String(fileDoc?.display_name || `arquivo-${fileId}`);
+      const contentType = String(fileDoc?.content_type || 'application/octet-stream');
+      const courseNameById = new Map<number, string>(
+        visibleCourses.map((c) => [Number(c.canvas_id), String(c.name || '')])
+      );
+
+      const { attachment } = await downloadAndExtractCanvasAttachment(
+        fileId,
+        displayName,
+        contentType,
+        tokenRes.token,
+        () => markCanvasToken401(db),
+        { includeVision: false }
+      );
+
+      if (fileDoc?.html_url) {
+        pushRef({
+          kind: 'file',
+          title: attachment.name || displayName,
+          courseName: courseNameById.get(Number(fileDoc.course_id)) || '',
+          htmlUrl: fileDoc.html_url,
+        });
+      }
+
+      return JSON.stringify({
+        id: fileId,
+        nome: attachment.name || displayName,
+        tipo: attachment.contentType,
+        paginas: attachment.pages,
+        status: attachment.status,
+        erro: attachment.error ?? null,
+        texto: attachment.text ? attachment.text.slice(0, 12_000) : '',
       });
     }
 

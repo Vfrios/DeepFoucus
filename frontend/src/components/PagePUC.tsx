@@ -759,8 +759,35 @@ export default function PagePUC() {
   };
 
   const MAX_AI_TURNS = 3;
+  const [selectedAiCourseId, setSelectedAiCourseId] = useState<number | null>(null);
   const aiTurnsUsed = chatHistory.filter((t) => !t.error).length;
   const aiLimitReached = aiTurnsUsed >= MAX_AI_TURNS;
+
+  const aiCoursePills = useMemo(() => {
+    const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'em', 'para', 'com', 'a', 'o', 'as', 'os', 'na', 'no']);
+    const getSigla = (c: PucCourse): string => {
+      const custom = (c.aliases || []).map((s) => s.trim()).filter(Boolean);
+      if (custom.length > 0) {
+        return [...custom].sort((a, b) => a.length - b.length)[0].toUpperCase().slice(0, 6);
+      }
+      const autoShort = (c.autoAliases || [])
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2 && s.length <= 6 && !/\s/.test(s));
+      if (autoShort.length > 0) {
+        return autoShort[0].toUpperCase();
+      }
+      const words = c.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .split(/[^A-Za-z0-9]+/)
+        .filter((w) => w.length > 0 && !STOP.has(w.toLowerCase()));
+      const initials = words.map((w) => w[0].toUpperCase()).join('').slice(0, 5);
+      return initials || c.name.slice(0, 4).toUpperCase();
+    };
+    return courses
+      .filter((c) => !c.hidden)
+      .map((c) => ({ id: c.id, name: c.name, sigla: getSigla(c) }));
+  }, [courses]);
 
   const handleAskQuestion = async (questionText: string) => {
     const q = questionText.trim().slice(0, 400);
@@ -780,7 +807,11 @@ export default function PagePUC() {
     try {
       const res = await api<{ answer: string; items: AskItemRef[] }>('/puc/ask', {
         method: 'POST',
-        body: JSON.stringify({ question: q, history: historyPayload }),
+        body: JSON.stringify({
+          question: q,
+          history: historyPayload,
+          courseId: selectedAiCourseId ?? undefined,
+        }),
       });
       setChatHistory((prev) =>
         prev.map((item) =>
@@ -1474,15 +1505,51 @@ export default function PagePUC() {
       {/* ---- Caixa de Perguntas com IA (Req #4) ---- */}
       {aiOpen && (
         <section className="puc-ai-box" aria-label="Assistente IA da PUC">
-          <div className="puc-ai-head">
-            <strong>
-              Perguntar sobre seus cursos (IA)
-              {aiTurnsUsed > 0 && (
-                <span className="puc-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: '0.85em' }}>
-                  ({aiTurnsUsed}/{MAX_AI_TURNS} perguntas)
-                </span>
+          <div className="puc-ai-head" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <strong>
+                Perguntar sobre seus cursos (IA)
+                {aiTurnsUsed > 0 && (
+                  <span className="puc-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: '0.85em' }}>
+                    ({aiTurnsUsed}/{MAX_AI_TURNS} perguntas)
+                  </span>
+                )}
+              </strong>
+              {aiCoursePills.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="Filtrar por matéria (opcional)"
+                  style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, marginLeft: 4 }}
+                >
+                  {aiCoursePills.map((c) => {
+                    const active = selectedAiCourseId === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={`${c.name}${active ? ' (filtro ativo — clique para remover)' : ' (clique para filtrar)'}`}
+                        disabled={aiBusy}
+                        onClick={() => setSelectedAiCourseId((prev) => (prev === c.id ? null : c.id))}
+                        style={{
+                          fontSize: '0.7rem',
+                          lineHeight: 1.2,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          border: active ? '1px solid var(--accent, #6366f1)' : '1px solid rgba(255,255,255,0.14)',
+                          background: active ? 'rgba(99,102,241,0.18)' : 'transparent',
+                          color: active ? 'inherit' : 'var(--muted, #9ca3af)',
+                          fontWeight: active ? 600 : 500,
+                          cursor: 'pointer',
+                          opacity: active ? 1 : 0.78,
+                        }}
+                      >
+                        {c.sigla}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </strong>
+            </div>
             {chatHistory.length > 0 && (
               <button type="button" className="puc-hide-btn" onClick={() => setChatHistory([])}>
                 Nova conversa

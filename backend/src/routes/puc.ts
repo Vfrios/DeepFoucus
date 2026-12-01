@@ -388,8 +388,14 @@ r.post('/ask', async (req, res, next) => {
       return;
     }
 
+    const rawCourseId = req.body?.courseId;
+    const courseId =
+      rawCourseId !== undefined && rawCourseId !== null && rawCourseId !== ''
+        ? parseNumericId(String(rawCourseId))
+        : null;
+
     const db = await getDb();
-    const result = await askCanvasAI(db, rawQuestion, history);
+    const result = await askCanvasAI(db, rawQuestion, history, courseId ?? undefined);
     res.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erro ao consultar o assistente.';
