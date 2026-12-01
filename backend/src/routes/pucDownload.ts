@@ -299,8 +299,49 @@ export function createPucDownloadRouter(
         return;
       }
 
-      res.setHeader('Cache-Control', 'no-store');
-      res.redirect(302, meta.url);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FILE_DOWNLOAD_TIMEOUT_MS);
+      try {
+        const upstream = await fetch(meta.url, { redirect: 'follow', signal: controller.signal });
+        if (!upstream.ok || !upstream.body) {
+          res.status(upstream.status || 502).json({ error: 'falha_ao_baixar_arquivo_canvas' });
+          return;
+        }
+        const filename = sanitizeSegment(
+          meta.display_name || meta.filename || `arquivo-${fid}`,
+          `arquivo-${fid}`,
+          true
+        );
+        const contentType =
+          upstream.headers.get('content-type') ||
+          meta['content-type'] ||
+          meta.content_type ||
+          'application/octet-stream';
+        const contentLength = upstream.headers.get('content-length');
+
+        const isInline = req.query.inline === '1' || req.query.inline === 'true';
+        const disposition = isInline ? 'inline' : 'attachment';
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', contentType);
+        res.setHeader(
+          'Content-Disposition',
+          `${disposition}; filename="${filename.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+        );
+        if (contentLength) {
+          res.setHeader('Content-Length', contentLength);
+        }
+
+        const nodeStream = Readable.fromWeb(upstream.body as unknown as WebReadableStream);
+        await new Promise<void>((resolve, reject) => {
+          res.once('close', resolve);
+          nodeStream.once('end', resolve);
+          nodeStream.once('error', reject);
+          nodeStream.pipe(res);
+        });
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (err) {
       if (err instanceof CanvasApiError && err.status === 401) {
         res.status(401).json({ error: 'canvas_token_expirado' });

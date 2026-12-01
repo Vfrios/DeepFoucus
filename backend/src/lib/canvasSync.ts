@@ -27,6 +27,10 @@ import {
 } from './pucAssistantCore';
 import { computeStatementHash } from './pucAgentCore';
 import { evaluateAgentAfterSync, SyncAgentEvaluationResult } from './pucAgentRunner';
+import {
+  extractModuleExercisesFromModules,
+  syncModuleExercisesToAssignments,
+} from './pucModuleExercises';
 import { getGithubConfigStatus } from './pucGithub';
 import {
   computeDaysRemaining,
@@ -726,6 +730,12 @@ async function syncSingleCourse(
         );
       }
       await col.deleteMany({ course_id: courseId, canvas_id: { $nin: seenIds } });
+      const detectedModuleExercises = extractModuleExercisesFromModules(
+        courseId,
+        modules,
+        now.getFullYear()
+      );
+      await syncModuleExercisesToAssignments(db, courseId, courseName, detectedModuleExercises, now);
     } catch (err) {
       if (err instanceof CanvasApiError && err.status === 401) throw err;
       if (!isIgnorableResourceError(err)) {

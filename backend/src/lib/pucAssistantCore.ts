@@ -503,6 +503,9 @@ export function countReadyToSubmit(
 const SEQUENCE_REGEX =
   /\b(parte|etapa|fase|sprint|marco|entrega\s+parcial|entrega|modulo|módulo|estagio|estágio|versao|versão|iteracao|iteração|passo|bloco)\s*(?:n[º°o.]?\s*)?(\d+|[ivx]{1,4})\b/i;
 
+const COMPACT_PART_REGEX =
+  /\(\s*p(\d{1,2})\s*\)|\b(tp\d*|trabalho\s+pratico|projeto)\s*[-–—:]+\s*\(?p(\d{1,2})\)?/i;
+
 function romanToNumber(token: string): number | null {
   const map: Record<string, number> = {
     i: 1,
@@ -530,24 +533,43 @@ export function parseAssignmentSequence(name: string): ParsedSequenceInfo {
   const raw = String(name || '').trim();
   const norm = normalizeText(raw);
   const m = norm.match(SEQUENCE_REGEX);
-  if (!m) {
-    return { matched: false, keyword: null, partNumber: null, stem: norm };
-  }
-  const keyword = m[1].replace(/\s+/g, ' ');
-  const numToken = m[2];
-  const partNumber = /^\d+$/.test(numToken) ? Number(numToken) : romanToNumber(numToken);
-  const stem = norm
-    .replace(SEQUENCE_REGEX, ' ')
-    .replace(/[-–—:|()[\]/]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  if (m) {
+    const keyword = m[1].replace(/\s+/g, ' ');
+    const numToken = m[2];
+    const partNumber = /^\d+$/.test(numToken) ? Number(numToken) : romanToNumber(numToken);
+    const stem = norm
+      .replace(SEQUENCE_REGEX, ' ')
+      .replace(/[-–—:|()[\]/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  return {
-    matched: partNumber !== null && partNumber > 0,
-    keyword,
-    partNumber,
-    stem,
-  };
+    return {
+      matched: partNumber !== null && partNumber > 0,
+      keyword,
+      partNumber,
+      stem,
+    };
+  }
+
+  const cm = norm.match(COMPACT_PART_REGEX);
+  if (cm) {
+    const numToken = cm[1] || cm[3];
+    const partNumber = numToken ? Number(numToken) : null;
+    const prefixMatch = norm.match(/^([a-z0-9]+(?:\s+[a-z0-9]+)?)\s*[-–—:]/);
+    const stem = (cm[2] || prefixMatch?.[1] || norm.replace(COMPACT_PART_REGEX, ' '))
+      .replace(/[-–—:|()[\]/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return {
+      matched: partNumber !== null && partNumber > 0,
+      keyword: 'p',
+      partNumber,
+      stem,
+    };
+  }
+
+  return { matched: false, keyword: null, partNumber: null, stem: norm };
 }
 
 function submissionTypesSignature(types?: string[]): string {
@@ -691,6 +713,27 @@ export function classifyAssignmentsForCourse(
     const arr = buckets.get(bucketKey) || [];
     arr.push({ assignment: a, seq });
     buckets.set(bucketKey, arr);
+  }
+
+  // Mesclar partes individuais (sem group_category_id) que compartilham o mesmo prefixo/stem de um projeto em grupo
+  // Ex.: "TP - (P5) Avaliação com heurísticas de Nielsen (individual)" entra no mesmo projeto de "TP - (P1..P6)"
+  const gcatBuckets = [...buckets.entries()].filter(([k, list]) => k.startsWith('gcat:') && list.length >= 2);
+  if (gcatBuckets.length > 0) {
+    for (const [key, entries] of [...buckets.entries()]) {
+      if (key.startsWith('gcat:')) continue;
+      for (const entry of entries) {
+        if (!entry.seq.matched || !entry.seq.stem) continue;
+        const targetGcat = gcatBuckets.find(([, gEntries]) =>
+          gEntries.some((g) => g.seq.matched && g.seq.stem && g.seq.stem === entry.seq.stem)
+        );
+        if (targetGcat) {
+          targetGcat[1].push(entry);
+          const remaining = (buckets.get(key) || []).filter((e) => e !== entry);
+          if (remaining.length === 0) buckets.delete(key);
+          else buckets.set(key, remaining);
+        }
+      }
+    }
   }
 
   for (const [bucketKey, entries] of buckets.entries()) {

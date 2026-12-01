@@ -78,6 +78,29 @@ function initialPageIndex(pages: PageDef[]): number {
   return calendarIndex >= 0 ? calendarIndex : 0;
 }
 
+function isInsideHorizontalScrollableOrModal(target: Element | null): boolean {
+  if (!target) return false;
+  if (
+    target.closest(
+      'button, a, input, textarea, select, [contenteditable="true"], [data-no-shell-swipe], [role="dialog"], [aria-modal="true"], .puc-modal-backdrop, .modal-backdrop'
+    )
+  ) {
+    return true;
+  }
+
+  let el: Element | null = target;
+  while (el && el !== document.body && el !== document.documentElement) {
+    if (el.scrollWidth > el.clientWidth + 2) {
+      const style = window.getComputedStyle(el);
+      if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+        return true;
+      }
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
 export default function DockShell({ mode, streak }: Props) {
   const { role } = useAuth();
   const pages = useMemo(() => role ? pagesForRole(role) : [], [role]);
@@ -110,7 +133,7 @@ export default function DockShell({ mode, streak }: Props) {
   const onSwipeStart = (event: ReactPointerEvent<HTMLElement>) => {
     if (!event.isPrimary || event.button !== 0) return;
     const target = event.target;
-    if (target instanceof Element && target.closest('button, a, input, textarea, select, [contenteditable="true"], [data-no-shell-swipe]')) return;
+    if (target instanceof Element && isInsideHorizontalScrollableOrModal(target)) return;
     pointerStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
   };
 

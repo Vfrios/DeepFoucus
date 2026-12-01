@@ -21,6 +21,10 @@ import {
   isReadyToSubmitInCanvas,
   normalizeDeliverableStatus,
 } from '../lib/pucAssistantCore';
+import {
+  extractModuleExercisesFromModules,
+  syncModuleExercisesToAssignments,
+} from '../lib/pucModuleExercises';
 
 const r = Router();
 
@@ -121,6 +125,32 @@ r.use('/agent', createPucAgentRouter(pucAuth));
 // Demais rotas exigem autenticação padrão
 r.use(pucAuth);
 
+const NON_ONLINE_SUBMISSION_TYPES = new Set(['none', 'on_paper', 'not_graded']);
+const EXPLICIT_WORK_TITLE_RE =
+  /^(?:exercicio|exercicios|atividade|atividades|lista|trabalho|tp\b|tarefa|pratica|laboratorio|lab\b)/i;
+const NON_WORK_TITLE_RE =
+  /\b(provas?|ada|reavaliac(?:ao|oes)|substitutiva|segunda\s+chamada|2[aª]\s+chamada|exame\s+(?:final|especial|suplementar)|avaliacao\s+especial)\b/i;
+
+function isDeliverableWorkDoc(doc: Record<string, unknown>): boolean {
+  const types = Array.isArray(doc.submission_types)
+    ? doc.submission_types.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const hasOnlyNonOnline =
+    types.length > 0 && types.every((t) => NON_ONLINE_SUBMISSION_TYPES.has(t));
+  if (hasOnlyNonOnline) return false;
+
+  const normalizedName = String(doc.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!EXPLICIT_WORK_TITLE_RE.test(normalizedName) && NON_WORK_TITLE_RE.test(normalizedName)) {
+    return false;
+  }
+
+  return true;
+}
+
 // GET /api/puc/status -> status do token, progresso do sync, último sync e contadores globais
 r.get('/status', async (_req, res, next) => {
   try {
@@ -162,6 +192,7 @@ r.get('/status', async (_req, res, next) => {
               projection: {
                 course_id: 1,
                 canvas_id: 1,
+                name: 1,
                 due_at: 1,
                 locked_for_user: 1,
                 points_possible: 1,
@@ -195,6 +226,7 @@ r.get('/status', async (_req, res, next) => {
       );
 
       for (const a of allAssignments) {
+        if (!isDeliverableWorkDoc(a)) continue;
         const st = classifyDeliveryStatus(a as any, now);
         if (st === 'pendente') pending += 1;
         else if (st === 'atrasado') overdue += 1;
@@ -535,7 +567,7 @@ r.get('/:cid/assignments', async (req, res, next) => {
     const [list, deliverables] = await Promise.all([
       db
         .collection('canvas_assignments')
-        .find({ course_id: cid })
+        .find({ course_id: cid, source: { $ne: 'module_exercise' } })
         .sort({ due_at: 1, name: 1 })
         .toArray(),
       db
@@ -560,6 +592,75 @@ r.get('/:cid/assignments', async (req, res, next) => {
     const delivByAid = new Map(deliverables.map((d) => [Number(d.assignment_id), d]));
 
     res.json(list.map((a) => mapAssignment(a, now, delivByAid.get(Number(a.canvas_id)))));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/puc/:cid/module-exercises -> exercícios em papel/presenciais publicados em módulos do Canvas
+r.get('/:cid/module-exercises', async (req, res, next) => {
+  try {
+    const cid = parseNumericId(req.params.cid);
+    if (!cid) {
+      res.status(400).json({ error: 'course_id_invalido' });
+      return;
+    }
+    const db = await getDb();
+    const [course, modules] = await Promise.all([
+      db.collection('canvas_courses').findOne({ canvas_id: cid }, { projection: { name: 1 } }),
+      db.collection('canvas_modules').find({ course_id: cid }).sort({ position: 1 }).toArray(),
+    ]);
+
+    const detected = extractModuleExercisesFromModules(cid, modules as any[]);
+    if (detected.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    await syncModuleExercisesToAssignments(
+      db,
+      cid,
+      String(course?.name || `Curso ${cid}`),
+      detected
+    );
+
+    const syntheticIds = detected.map((d) => d.syntheticAssignmentId);
+    const deliverables = await db
+      .collection('puc_deliverables')
+      .find(
+        { course_id: cid, assignment_id: { $in: syntheticIds } },
+        {
+          projection: {
+            assignment_id: 1,
+            status: 1,
+            last_published_url: 1,
+            pending_html_url: 1,
+          },
+        }
+      )
+      .toArray();
+    const delivByAid = new Map(deliverables.map((d) => [Number(d.assignment_id), d]));
+
+    res.json(
+      detected.map((ex) => {
+        const deliv = delivByAid.get(ex.syntheticAssignmentId);
+        return {
+          id: ex.syntheticAssignmentId,
+          fileId: ex.fileId,
+          courseId: ex.courseId,
+          moduleId: ex.moduleId,
+          moduleName: ex.moduleName,
+          title: ex.title,
+          graded: ex.graded,
+          dueLabel: ex.dueLabel,
+          dueAt: ex.dueAt ? ex.dueAt.toISOString() : null,
+          htmlUrl: ex.htmlUrl,
+          position: ex.position,
+          deliverableStatus: deliv?.status || null,
+          githubUrl: deliv?.last_published_url || deliv?.pending_html_url || null,
+        };
+      })
+    );
   } catch (err) {
     next(err);
   }

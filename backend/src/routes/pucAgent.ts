@@ -14,7 +14,7 @@ import {
 import { resolveCourseAcronym } from '../lib/pucGithub';
 
 function parseNumericId(raw: string): number | null {
-  if (!/^\d{1,12}$/.test(raw)) return null;
+  if (!/^\d{1,15}$/.test(raw)) return null;
   const n = Number(raw);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }

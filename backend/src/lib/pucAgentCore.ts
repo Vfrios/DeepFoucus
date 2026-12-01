@@ -39,6 +39,8 @@ export interface PucAgentConfig {
 }
 
 export interface AgentAssignmentInput extends AssignmentRecord {
+  source?: string | null;
+  module_exercise_graded?: boolean | null;
   quiz_id?: number | null;
   is_quiz_assignment?: boolean | null;
   external_tool_url?: string | null;
@@ -164,11 +166,48 @@ const PROCTORING_REGEX =
   /\b(proctor|proctoring|proctorio|respondus|lockdown|examity|honorlock|safe\s*exam|seb|monitoramento\s+de\s+prova)\b/i;
 const QUIZ_NAME_REGEX =
   /\b(prova|provas|quiz|quizzes|avalia[cç][aã]o|avaliacoes|teste|exame|simulado|p1|p2|p3|p4|av1|av2|av3)\b/i;
+const EXPLICIT_WORK_OR_EXERCISE_REGEX =
+  /^(?:exerc[ií]cios?|atividades?|listas?|trabalhos?|tp\b|tarefas?|pr[aá]ticas?|laborat[oó]rios?|lab\b|estudo\s+dirigido)/i;
+const PAPER_EXERCISE_HINT_REGEX =
+  /\b(exerc[ií]cios?|listas?|atividades?|pr[aá]ticas?|laborat[oó]rios?|estudo\s+dirigido|semanal|em\s+papel|manuscrit[oa]?|folha)\b/i;
+const EXAM_ONLY_TITLE_REGEX =
+  /\b(provas?|ada|reavalia[cç][aã]o|reavalia[cç][oõ]es|substitutiva|segunda\s+chamada|2[aª]\s+chamada|exame\s+(?:final|especial|suplementar)|avalia[cç][aã]o\s+especial)\b/i;
+
+/**
+ * Identifica exercícios/atividades presenciais ou em papel (`on_paper` / `none`) que
+ * devem ser resolvidos pelo agente (ex.: listas semanais manuscritas).
+ */
+export function isInPersonDeliverableExercise(assignment: AgentAssignmentInput): boolean {
+  if (assignment.source === 'module_exercise') return true;
+  const types = Array.isArray(assignment.submission_types)
+    ? assignment.submission_types.map((t) => String(t).toLowerCase())
+    : [];
+  if (types.includes('online_quiz') || assignment.is_quiz_assignment === true) return false;
+  if (typeof assignment.quiz_id === 'number' && assignment.quiz_id > 0) return false;
+
+  const rawName = String(assignment.name || '').trim();
+  const isExplicitWork = EXPLICIT_WORK_OR_EXERCISE_REGEX.test(rawName);
+  if (!isExplicitWork && EXAM_ONLY_TITLE_REGEX.test(rawName)) return false;
+
+  const descText = sanitizeHtmlToText(assignment.description, 2000);
+  if (PROCTORING_REGEX.test(`${assignment.external_tool_url || ''} ${descText}`)) return false;
+
+  const hasFileInDesc = extractCanvasFileRefsFromHtml(assignment.description).length > 0;
+  const hasAttachments = Array.isArray(assignment.attachments) && assignment.attachments.length > 0;
+  const hasHint =
+    isExplicitWork ||
+    PAPER_EXERCISE_HINT_REGEX.test(rawName) ||
+    hasFileInDesc ||
+    hasAttachments;
+
+  return hasHint;
+}
 
 /**
  * Filtro (a): detecção de prova/quiz.
  * Prioriza sinais estruturais do Canvas. Nome isolado NUNCA descarta silenciosamente —
  * retorna `isPossibleQuiz: true` ("ignorado: possível prova") para revisão do usuário.
+ * Exercícios presenciais/em papel identificáveis NÃO são bloqueados como prova.
  */
 export function detectQuizOrExamSignal(assignment: AgentAssignmentInput): QuizDetectionResult {
   const types = Array.isArray(assignment.submission_types)
@@ -191,12 +230,14 @@ export function detectQuizOrExamSignal(assignment: AgentAssignmentInput): QuizDe
       signals.push('external_tool:proctoring');
     }
   }
+
+  const isPaperExercise = isInPersonDeliverableExercise(assignment);
   const hasOnlyNonOnline = types.length > 0 && types.every((t) => NON_ONLINE_SUBMISSION_TYPES.has(t));
-  if (hasOnlyNonOnline) {
+  if (hasOnlyNonOnline && !isPaperExercise) {
     signals.push(`submission_types:${types.join(',')}`);
   }
   const hasOnlineType = types.some((t) => !NON_ONLINE_SUBMISSION_TYPES.has(t));
-  if (assignment.locked_for_user && !hasOnlineType) {
+  if (assignment.locked_for_user && !hasOnlineType && !isPaperExercise) {
     signals.push('locked_for_user_sem_entrega_online');
   }
 
@@ -209,9 +250,9 @@ export function detectQuizOrExamSignal(assignment: AgentAssignmentInput): QuizDe
     };
   }
 
-  // Sinal fraco: apenas o nome parece prova/quiz (ex.: "Lista prova 3")
-  const nameText = String(assignment.name || '');
-  if (QUIZ_NAME_REGEX.test(nameText)) {
+  // Sinal fraco: apenas o nome parece prova/quiz — exceto quando começa explicitamente como exercício/lista/trabalho
+  const nameText = String(assignment.name || '').trim();
+  if (!EXPLICIT_WORK_OR_EXERCISE_REGEX.test(nameText) && QUIZ_NAME_REGEX.test(nameText)) {
     return {
       isHardQuiz: false,
       isPossibleQuiz: true,
@@ -324,8 +365,17 @@ export function evaluateAssignmentEligibility(input: EvaluateEligibilityInput): 
     };
   }
 
-  // (c) Sem pontos
-  if (typeof assignment.points_possible !== 'number' || assignment.points_possible <= 0) {
+  // (c) Sem pontos (exercícios de módulo pontuados em papel passam; não pontuados são ignorados pelo agente)
+  if (assignment.source === 'module_exercise') {
+    if (assignment.module_exercise_graded === false) {
+      return {
+        outcome: 'ignored',
+        reasonCode: 'ungraded_module_exercise',
+        reasonLabel: 'Exercício de módulo não pontuado (sem geração automática)',
+        isPossibleQuiz: false,
+      };
+    }
+  } else if (typeof assignment.points_possible !== 'number' || assignment.points_possible <= 0) {
     return {
       outcome: 'ignored',
       reasonCode: 'no_points',

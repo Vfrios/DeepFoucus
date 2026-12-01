@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useDevice } from '../device/useDevice';
 import { api } from '../lib/api';
 import {
@@ -212,6 +213,22 @@ interface PucPageDetail extends PucPageSummary {
   body: string;
 }
 
+interface PucModuleExercise {
+  id: number;
+  fileId: number;
+  courseId: number;
+  moduleId: number;
+  moduleName: string;
+  title: string;
+  graded: boolean;
+  dueLabel: string | null;
+  dueAt: string | null;
+  htmlUrl: string | null;
+  position: number;
+  deliverableStatus: DeliverableStatus | null;
+  githubUrl: string | null;
+}
+
 interface PucFile {
   id: number;
   courseId: number;
@@ -250,6 +267,74 @@ interface ChatEntry {
 type CourseTab = 'assignments' | 'announcements' | 'grades' | 'pages' | 'files';
 type AssignmentFilter = 'pending' | 'overdue' | 'submitted' | 'all';
 type QuickFilter = null | 'today' | 'week' | 'overdue' | 'pending';
+
+const PUC_PASSING_GRADE = 60;
+
+const NON_ONLINE_SUBMISSION_TYPES = new Set(['none', 'on_paper', 'not_graded']);
+const EXPLICIT_WORK_TITLE_RE =
+  /^(?:exercicio|exercicios|atividade|atividades|lista|trabalho|tp\b|tarefa|pratica|laboratorio|lab\b|estudo\s+dirigido)/i;
+const NON_WORK_TITLE_RE =
+  /\b(provas?|ada|reavaliac(?:ao|oes)|substitutiva|segunda\s+chamada|2[aª]\s+chamada|exame\s+(?:final|especial|suplementar)|avaliacao\s+especial)\b/i;
+
+function normalizeForMatch(text: string): string {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function isDeliverableWorkAssignment(a: PucAssignment): boolean {
+  if (a.deliveryStatus === 'sem_entrega_online') return false;
+
+  const types = Array.isArray(a.submissionTypes)
+    ? a.submissionTypes.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const hasOnlyNonOnline =
+    types.length > 0 && types.every((t) => NON_ONLINE_SUBMISSION_TYPES.has(t));
+  if (hasOnlyNonOnline) return false;
+
+  const normalizedName = normalizeForMatch(a.name).trim();
+  if (!EXPLICIT_WORK_TITLE_RE.test(normalizedName) && NON_WORK_TITLE_RE.test(normalizedName)) {
+    return false;
+  }
+
+  return true;
+}
+
+const COMPACT_PART_TAG_RE = /\(\s*p(\d{1,2})\s*\)|\b(tp\d*|trabalho\s+pratico|projeto)\s*[-–—:]+\s*\(?p(\d{1,2})\)?/i;
+
+function extractProjectPartSignature(name: string): { prefix: string; partNum: number } | null {
+  const norm = normalizeForMatch(name).trim();
+  const m = norm.match(COMPACT_PART_TAG_RE);
+  if (!m) return null;
+  const partNum = Number(m[1] || m[3]);
+  if (!Number.isFinite(partNum) || partNum <= 0) return null;
+  const prefixMatch = norm.match(/^([a-z0-9]+(?:\s+[a-z0-9]+)?)\s*[-–—:]/);
+  const prefix = (m[2] || prefixMatch?.[1] || '').trim();
+  if (!prefix) return null;
+  return { prefix, partNum };
+}
+
+function formatGradePoints(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+type GradeVisualTone = 'sim' | 'below' | 'exact' | 'above' | 'neutral';
+
+function getGradeTone(
+  score: number | null,
+  possible: number | null,
+  isSimulated = false
+): GradeVisualTone {
+  if (isSimulated) return 'sim';
+  if (typeof score !== 'number' || typeof possible !== 'number' || possible <= 0) {
+    return 'neutral';
+  }
+  const pct = (score / possible) * 100;
+  if (Math.abs(pct - 60) < 0.05) return 'exact';
+  return pct > 60 ? 'above' : 'below';
+}
 
 const SUGGESTED_QUESTIONS = [
   'O que falta entregar?',
@@ -347,10 +432,14 @@ export default function PagePUC() {
   const [tabLoading, setTabLoading] = useState(false);
   const [tabError, setTabError] = useState('');
   const [assignments, setAssignments] = useState<PucAssignment[]>([]);
+  const [moduleExercises, setModuleExercises] = useState<PucModuleExercise[]>([]);
   const [announcements, setAnnouncements] = useState<PucAnnouncement[]>([]);
   const [pages, setPages] = useState<PucPageSummary[]>([]);
   const [files, setFiles] = useState<PucFile[]>([]);
   const [fileSearch, setFileSearch] = useState('');
+  const [simulatedScores, setSimulatedScores] = useState<Record<number, number>>({});
+  const [editingGradeId, setEditingGradeId] = useState<number | null>(null);
+  const [editingGradeDraft, setEditingGradeDraft] = useState('');
 
   // Modals / Bottom sheets
   const [openAssignment, setOpenAssignment] = useState<PucAssignment | null>(null);
@@ -376,9 +465,17 @@ export default function PagePUC() {
     activeJobs: 0,
   });
 
-  // Downloads
+  // Downloads & inline PDF preview
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState('');
+  const [resolvingExerciseIds, setResolvingExerciseIds] = useState<Record<number, boolean>>({});
+  const [pdfPreview, setPdfPreview] = useState<{
+    title: string;
+    downloadPath: string;
+    url: string | null;
+    loading: boolean;
+    error: string;
+  } | null>(null);
 
   // Envio manual de anexos ao Canvas (somente dono)
   const [submitPanelOpen, setSubmitPanelOpen] = useState(false);
@@ -417,7 +514,15 @@ export default function PagePUC() {
       setReadyToSubmitItems(revSum.readyToSubmitItems || []);
       setAllProjects(projs || []);
       setGithubStatus(ghCfg);
-      if (!st.token.configured || st.token.expired || st.token.expiringSoon) {
+      const tokenExpiringVerySoon =
+        st.token.daysRemaining !== null && st.token.daysRemaining <= 5;
+      if (
+        !st.token.configured ||
+        st.token.expired ||
+        st.token.expired401 ||
+        st.token.decryptError ||
+        tokenExpiringVerySoon
+      ) {
         setShowTokenForm(true);
       }
       setSelectedCourseId((prev) => {
@@ -479,13 +584,15 @@ export default function PagePUC() {
     const loadTab = async () => {
       try {
         if (activeTab === 'assignments' || activeTab === 'grades') {
-          const [data, projs] = await Promise.all([
+          const [data, projs, modEx] = await Promise.all([
             api<PucAssignment[]>(`/puc/${selectedCourseId}/assignments`),
             api<MultiPartProjectSummary[]>(`/puc/assistant/projects?courseId=${selectedCourseId}`).catch(() => []),
+            api<PucModuleExercise[]>(`/puc/${selectedCourseId}/module-exercises`).catch(() => []),
           ]);
           if (!cancelled) {
             setAssignments(data);
             setCourseProjects(projs);
+            setModuleExercises(modEx);
           }
         } else if (activeTab === 'announcements') {
           const data = await api<PucAnnouncement[]>(`/puc/${selectedCourseId}/announcements`);
@@ -698,7 +805,9 @@ export default function PagePUC() {
       } else {
         const a = document.createElement('a');
         a.href = url;
+        a.download = '';
         a.rel = 'noopener';
+        a.style.display = 'none';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -707,6 +816,55 @@ export default function PagePUC() {
       setDownloadError(extractApiError(err, 'Não foi possível iniciar o download.'));
     } finally {
       setDownloadingKey(null);
+    }
+  };
+
+  const handleResolveExerciseDirect = async (ex: PucModuleExercise) => {
+    if (resolvingExerciseIds[ex.id]) return;
+    setResolvingExerciseIds((prev) => ({ ...prev, [ex.id]: true }));
+    setDownloadError('');
+    try {
+      await api(`/puc/agent/assignments/${ex.courseId}/${ex.id}/force-generate`, {
+        method: 'POST',
+        body: JSON.stringify({ trigger: 'manual_force' }),
+      });
+      setSyncFeedback(`Resolvendo "${ex.title}" em segundo plano e enviando para o GitHub.`);
+      api<PucModuleExercise[]>(`/puc/${ex.courseId}/module-exercises`)
+        .then(setModuleExercises)
+        .catch(() => undefined);
+    } catch (err) {
+      setDownloadError(extractApiError(err, 'Não foi possível iniciar a resolução automática.'));
+    } finally {
+      setResolvingExerciseIds((prev) => {
+        const next = { ...prev };
+        delete next[ex.id];
+        return next;
+      });
+    }
+  };
+
+  const openInlinePdfPreview = async (apiPath: string, title: string) => {
+    setPdfPreview({ title, downloadPath: apiPath, url: null, loading: true, error: '' });
+    try {
+      const { token } = await api<{ token: string }>('/puc/download-token', {
+        method: 'POST',
+        body: JSON.stringify({ path: apiPath }),
+      });
+      setPdfPreview({
+        title,
+        downloadPath: apiPath,
+        url: `${apiPath}?dt=${encodeURIComponent(token)}&inline=1`,
+        loading: false,
+        error: '',
+      });
+    } catch (err) {
+      setPdfPreview({
+        title,
+        downloadPath: apiPath,
+        url: null,
+        loading: false,
+        error: extractApiError(err, 'Não foi possível carregar a pré-visualização do PDF.'),
+      });
     }
   };
 
@@ -741,20 +899,110 @@ export default function PagePUC() {
     [courses, selectedCourseId]
   );
 
+  const gradedModuleExercises = useMemo(
+    () => moduleExercises.filter((ex) => ex.graded),
+    [moduleExercises]
+  );
+
+  const ungradedModuleExercises = useMemo(
+    () => moduleExercises.filter((ex) => !ex.graded),
+    [moduleExercises]
+  );
+
+  const workAssignments = useMemo(
+    () => assignments.filter(isDeliverableWorkAssignment),
+    [assignments]
+  );
+
+  const displayCourseProjects = useMemo(() => {
+    if (courseProjects.length === 0) return courseProjects;
+    const assignedIds = new Set<number>();
+    for (const proj of courseProjects) {
+      for (const part of proj.parts) assignedIds.add(part.assignmentId);
+    }
+
+    const extraByProject = new Map<string, MultiPartProjectSummary['parts']>();
+    for (const a of workAssignments) {
+      if (assignedIds.has(a.id)) continue;
+      const sig = extractProjectPartSignature(a.name);
+      if (!sig) continue;
+
+      const matchingProj = courseProjects.find((proj) =>
+        proj.parts.some((p) => {
+          const pSig = extractProjectPartSignature(p.name);
+          return pSig && pSig.prefix === sig.prefix;
+        })
+      );
+      if (!matchingProj) continue;
+
+      const badge = statusBadgeInfo(a.deliveryStatus, a.score, a.pointsPossible, a.grade);
+      const list = extraByProject.get(matchingProj.projectId) || [];
+      list.push({
+        assignmentId: a.id,
+        name: a.name,
+        order: sig.partNum,
+        dependsOn: null,
+        dueAt: a.dueAt,
+        timelineState: a.deliveryStatus,
+        timelineLabel: badge.label,
+        deliverableStatus: a.deliverableStatus ?? null,
+        score: a.score,
+        pointsPossible: a.pointsPossible,
+      });
+      extraByProject.set(matchingProj.projectId, list);
+      assignedIds.add(a.id);
+    }
+
+    if (extraByProject.size === 0) return courseProjects;
+
+    return courseProjects.map((proj) => {
+      const extras = extraByProject.get(proj.projectId);
+      if (!extras || extras.length === 0) return proj;
+      const merged = [...proj.parts, ...extras].sort((x, y) => {
+        const sx = extractProjectPartSignature(x.name)?.partNum ?? x.order;
+        const sy = extractProjectPartSignature(y.name)?.partNum ?? y.order;
+        if (sx !== sy) return sx - sy;
+        const dx = x.dueAt ? new Date(x.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
+        const dy = y.dueAt ? new Date(y.dueAt).getTime() : Number.MAX_SAFE_INTEGER;
+        if (dx !== dy) return dx - dy;
+        return x.name.localeCompare(y.name);
+      });
+      return {
+        ...proj,
+        parts: merged.map((part, idx) => ({ ...part, order: idx + 1 })),
+      };
+    });
+  }, [courseProjects, workAssignments]);
+
+  const multiPartProjectAssignmentIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const proj of displayCourseProjects) {
+      for (const part of proj.parts) {
+        ids.add(part.assignmentId);
+      }
+    }
+    return ids;
+  }, [displayCourseProjects]);
+
+  const standaloneWorkAssignments = useMemo(
+    () => workAssignments.filter((a) => !multiPartProjectAssignmentIds.has(a.id)),
+    [workAssignments, multiPartProjectAssignmentIds]
+  );
+
   const assignmentCounts = useMemo(() => {
     let pending = 0;
     let overdue = 0;
     let submitted = 0;
-    for (const a of assignments) {
+    for (const a of standaloneWorkAssignments) {
       if (a.deliveryStatus === 'pendente') pending += 1;
       else if (a.deliveryStatus === 'atrasado') overdue += 1;
       else if (a.deliveryStatus === 'entregue' || a.deliveryStatus === 'corrigido') submitted += 1;
     }
-    return { pending, overdue, submitted, all: assignments.length };
-  }, [assignments]);
+    return { pending, overdue, submitted, all: standaloneWorkAssignments.length };
+  }, [standaloneWorkAssignments]);
 
   const filteredAssignments = useMemo(() => {
-    const base = assignments.filter((a) => {
+    const base = standaloneWorkAssignments.filter((a) => {
       if (assignmentFilter === 'pending') return a.deliveryStatus === 'pendente';
       if (assignmentFilter === 'overdue') return a.deliveryStatus === 'atrasado';
       if (assignmentFilter === 'submitted') {
@@ -768,33 +1016,112 @@ export default function PagePUC() {
       if (!b.dueAt) return -1;
       return new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
     });
-  }, [assignments, assignmentFilter]);
+  }, [standaloneWorkAssignments, assignmentFilter]);
+
+  const upcomingWorkAssignments = useMemo(
+    () => upcoming.assignments.filter(isDeliverableWorkAssignment),
+    [upcoming.assignments]
+  );
+
+  const quickCounts = useMemo(() => {
+    let today = 0;
+    let week = 0;
+    let overdue = 0;
+    let pending = 0;
+    for (const a of upcomingWorkAssignments) {
+      if (isDueTodaySaoPaulo(a.dueAt)) today += 1;
+      if (isDueWithinDaysSaoPaulo(a.dueAt, 7)) week += 1;
+      if (a.deliveryStatus === 'atrasado') overdue += 1;
+      if (a.deliveryStatus === 'pendente') pending += 1;
+    }
+    return { today, week, overdue, pending };
+  }, [upcomingWorkAssignments]);
 
   const quickFilteredUpcoming = useMemo(() => {
     if (!quickFilter) return [];
-    return upcoming.assignments.filter((a) => {
+    return upcomingWorkAssignments.filter((a) => {
       if (quickFilter === 'today') return isDueTodaySaoPaulo(a.dueAt);
       if (quickFilter === 'week') return isDueWithinDaysSaoPaulo(a.dueAt, 7);
       if (quickFilter === 'overdue') return a.deliveryStatus === 'atrasado';
       if (quickFilter === 'pending') return a.deliveryStatus === 'pendente';
       return true;
     });
-  }, [upcoming.assignments, quickFilter]);
+  }, [upcomingWorkAssignments, quickFilter]);
+
+  useEffect(() => {
+    setSimulatedScores({});
+    setEditingGradeId(null);
+    setEditingGradeDraft('');
+  }, [selectedCourseId]);
+
+  const hasSimulatedGrades = useMemo(
+    () => Object.keys(simulatedScores).length > 0 || editingGradeId !== null,
+    [simulatedScores, editingGradeId]
+  );
 
   const courseGradesSummary = useMemo(() => {
     let earned = 0;
     let possible = 0;
-    const rows = assignments.filter(
-      (a) => a.pointsPossible !== null || a.score !== null || a.grade !== null
-    );
+    const rows = assignments.filter((a) => {
+      const hasRecordedGrade =
+        a.score !== null || (a.grade !== null && String(a.grade).trim() !== '');
+      const hasPositivePoints = typeof a.pointsPossible === 'number' && a.pointsPossible > 0;
+      return hasPositivePoints || hasRecordedGrade;
+    });
     for (const a of rows) {
-      if (typeof a.score === 'number' && typeof a.pointsPossible === 'number') {
-        earned += a.score;
-        possible += a.pointsPossible;
+      const effectiveScore =
+        typeof simulatedScores[a.id] === 'number' ? simulatedScores[a.id] : a.score;
+      if (typeof effectiveScore === 'number') {
+        earned += effectiveScore;
+        if (typeof a.pointsPossible === 'number') {
+          possible += a.pointsPossible;
+        }
       }
     }
-    return { rows, earned, possible };
-  }, [assignments]);
+    const missingForPassing = Math.max(0, PUC_PASSING_GRADE - earned);
+    const passed = earned >= PUC_PASSING_GRADE;
+    const progressPct = Math.min(100, Math.max(0, (earned / PUC_PASSING_GRADE) * 100));
+    return { rows, earned, possible, missingForPassing, passed, progressPct };
+  }, [assignments, simulatedScores]);
+
+  const startGradeSimulation = (a: PucAssignment) => {
+    const currentVal =
+      typeof simulatedScores[a.id] === 'number'
+        ? simulatedScores[a.id]
+        : typeof a.score === 'number'
+          ? a.score
+          : null;
+    setEditingGradeId(a.id);
+    setEditingGradeDraft(currentVal !== null ? String(currentVal) : '');
+  };
+
+  const applyGradeDraft = (a: PucAssignment, rawValue: string) => {
+    const cleaned = rawValue.replace(/[^0-9.,]/g, '');
+    setEditingGradeDraft(cleaned);
+    const normalized = cleaned.replace(/,/g, '.').trim();
+    if (!normalized) {
+      setSimulatedScores((prev) => {
+        if (!(a.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[a.id];
+        return next;
+      });
+      return;
+    }
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    const clamped =
+      typeof a.pointsPossible === 'number' && a.pointsPossible > 0
+        ? Math.min(parsed, a.pointsPossible)
+        : parsed;
+    setSimulatedScores((prev) => ({ ...prev, [a.id]: clamped }));
+  };
+
+  const resetGradeSimulation = () => {
+    setSimulatedScores({});
+    setEditingGradeId(null);
+    setEditingGradeDraft('');
+  };
 
   const groupedFiles = useMemo(() => {
     const q = fileSearch.trim().toLowerCase();
@@ -818,11 +1145,22 @@ export default function PagePUC() {
   const token = status?.token;
   const progress = status?.progress;
   const summary = status?.summary;
+  const tokenExpiringSoonBanner = Boolean(
+    token && token.daysRemaining !== null && token.daysRemaining <= 5
+  );
+  const showTokenBanner = Boolean(
+    token &&
+      (!token.configured ||
+        token.expired ||
+        token.expired401 ||
+        token.decryptError ||
+        tokenExpiringSoonBanner)
+  );
   const tokenBannerTone = !token?.configured
     ? 'warn'
     : token.expired || token.expired401 || token.decryptError
       ? 'danger'
-      : token.expiringSoon
+      : tokenExpiringSoonBanner
         ? 'warn'
         : 'ok';
 
@@ -834,6 +1172,7 @@ export default function PagePUC() {
           <div>
             <h1 className="puc-title">PUC · Canvas</h1>
             <p className="puc-subtitle">
+              {token?.configured && token.canvasUserName ? `${token.canvasUserName} · ` : ''}
               {status?.lastSync
                 ? `Último sync (${status.lastSync.mode === 'full' ? 'completo' : 'leve'}): ${formatSaoPauloDateTime(
                     status.lastSync.finishedAt || status.lastSync.startedAt
@@ -941,28 +1280,28 @@ export default function PagePUC() {
               className={`puc-quick-chip tone-warm${quickFilter === 'today' ? ' is-on' : ''}`}
               onClick={() => setQuickFilter((q) => (q === 'today' ? null : 'today'))}
             >
-              Hoje <strong>{summary.dueToday}</strong>
+              Hoje <strong>{quickCounts.today}</strong>
             </button>
             <button
               type="button"
               className={`puc-quick-chip tone-accent${quickFilter === 'week' ? ' is-on' : ''}`}
               onClick={() => setQuickFilter((q) => (q === 'week' ? null : 'week'))}
             >
-              Esta semana <strong>{summary.dueThisWeek}</strong>
+              Esta semana <strong>{quickCounts.week}</strong>
             </button>
             <button
               type="button"
               className={`puc-quick-chip tone-danger${quickFilter === 'overdue' ? ' is-on' : ''}`}
               onClick={() => setQuickFilter((q) => (q === 'overdue' ? null : 'overdue'))}
             >
-              Atrasados <strong>{summary.overdue}</strong>
+              Atrasados <strong>{quickCounts.overdue}</strong>
             </button>
             <button
               type="button"
               className={`puc-quick-chip tone-muted${quickFilter === 'pending' ? ' is-on' : ''}`}
               onClick={() => setQuickFilter((q) => (q === 'pending' ? null : 'pending'))}
             >
-              Pendentes <strong>{summary.pending}</strong>
+              Pendentes <strong>{quickCounts.pending}</strong>
             </button>
             <button
               type="button"
@@ -985,8 +1324,8 @@ export default function PagePUC() {
           </div>
         )}
 
-        {/* Banner do Token */}
-        {token && (
+        {/* Banner do Token (só exibe quando não configurado, expirado ou faltando <= 5 dias) */}
+        {showTokenBanner && token && (
           <div className={`puc-token-banner tone-${tokenBannerTone}`} role="status">
             <div className="puc-token-banner-text">
               {!token.configured && (
@@ -1001,7 +1340,7 @@ export default function PagePUC() {
               )}
               {token.configured && !token.expired && !token.expired401 && !token.decryptError && (
                 <span>
-                  {token.expiringSoon ? 'Atenção: ' : ''}
+                  Atenção:{' '}
                   <strong>
                     Token expira em {Math.max(0, token.daysRemaining ?? 0)} dia
                     {token.daysRemaining === 1 ? '' : 's'}
@@ -1389,11 +1728,11 @@ export default function PagePUC() {
 
           <section className="puc-card">
             <h2 className="puc-section-title">Pendentes e atrasados</h2>
-            {upcoming.assignments.length === 0 ? (
+            {upcomingWorkAssignments.length === 0 ? (
               <p className="puc-empty">Nenhuma entrega pendente ou atrasada.</p>
             ) : (
               <ul className="puc-list">
-                {upcoming.assignments.map((a) => {
+                {upcomingWorkAssignments.map((a) => {
                   const badge = statusBadgeInfo(a.deliveryStatus, a.score, a.pointsPossible, a.grade);
                   const delivBadge = a.deliverableStatus ? getDeliverableBadge(a.deliverableStatus) : null;
                   const courseObj = courses.find((c) => c.id === a.courseId);
@@ -1423,6 +1762,7 @@ export default function PagePUC() {
                           <button
                             type="button"
                             className="puc-hide-btn"
+                            style={{ marginLeft: 'auto' }}
                             onClick={(e) => {
                               e.stopPropagation();
                               setAssistantTarget({ courseId: a.courseId, assignmentId: a.id });
@@ -1430,16 +1770,6 @@ export default function PagePUC() {
                           >
                             Assistente
                           </button>
-                        )}
-                        {a.htmlUrl && (
-                          <a
-                            href={a.htmlUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            Abrir no Canvas
-                          </a>
                         )}
                       </div>
                     </li>
@@ -1649,7 +1979,11 @@ export default function PagePUC() {
                     className={activeTab === 'assignments' ? 'on' : ''}
                     onClick={() => setActiveTab('assignments')}
                   >
-                    Trabalhos ({selectedCourse.assignmentsCount})
+                    Trabalhos (
+                    {activeTab === 'assignments' || activeTab === 'grades'
+                      ? workAssignments.length + moduleExercises.length
+                      : selectedCourse.assignmentsCount}
+                    )
                   </button>
                   <button
                     type="button"
@@ -1730,9 +2064,9 @@ export default function PagePUC() {
                       </div>
 
                       {/* Projetos multi-parte detectados no curso */}
-                      {courseProjects.length > 0 && (
+                      {displayCourseProjects.length > 0 && (
                         <div className="puc-projects-strip">
-                          {courseProjects.map((proj) => (
+                          {displayCourseProjects.map((proj) => (
                             <section key={proj.projectId} className="puc-timeline-card">
                               <div className="puc-item-head">
                                 <strong>Projeto multi-parte: {proj.title}</strong>
@@ -1767,8 +2101,110 @@ export default function PagePUC() {
                         </div>
                       )}
 
+                      {/* Exercícios em papel / presenciais vindos dos módulos do Canvas (separados em pontuados e não pontuados, ambos minimizados) */}
+                      {[
+                        {
+                          key: 'graded',
+                          label: 'Exercícios pontuados',
+                          items: gradedModuleExercises,
+                        },
+                        {
+                          key: 'ungraded',
+                          label: 'Exercícios não pontuados',
+                          items: ungradedModuleExercises,
+                        },
+                      ]
+                        .filter((group) => group.items.length > 0)
+                        .map((group) => (
+                          <details key={group.key} className="puc-exercises-group">
+                            <summary className="puc-exercises-summary">
+                              <span className="puc-exercises-summary-left">
+                                <strong>{group.label}</strong>
+                                <span className="puc-badge tone-muted">{group.items.length}</span>
+                              </span>
+                              <span className="puc-muted puc-exercises-chevron">▾</span>
+                            </summary>
+                            <ul className="puc-list puc-exercises-list">
+                              {group.items.map((ex) => {
+                                const delivBadge = ex.deliverableStatus
+                                  ? getDeliverableBadge(ex.deliverableStatus)
+                                  : null;
+                                const hasGeneratedPdf =
+                                  ex.deliverableStatus === 'entrega_gerada' ||
+                                  ex.deliverableStatus === 'validada' ||
+                                  ex.deliverableStatus === 'enviado_a_verificar';
+                                const pdfPath = hasGeneratedPdf
+                                  ? `/api/puc/assistant/deliverables/${ex.courseId}/${ex.id}/export.pdf`
+                                  : `/api/puc/files/${ex.fileId}/download`;
+                                return (
+                                  <li key={ex.id} className="puc-list-item puc-exercise-row">
+                                    <div className="puc-item-head">
+                                      <strong className="puc-item-title">{ex.title}</strong>
+                                      <div className="puc-assignment-actions">
+                                        {delivBadge && (
+                                          <span className={`puc-badge tone-${delivBadge.tone}`}>
+                                            {delivBadge.label}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="puc-item-meta">
+                                      {ex.dueLabel ? (
+                                        <span>Para: {ex.dueLabel}</span>
+                                      ) : (
+                                        <span>{ex.moduleName}</span>
+                                      )}
+                                      <div className="puc-exercise-actions">
+                                        <button
+                                          type="button"
+                                          className="btn"
+                                          disabled={
+                                            selectedCourse.aiAllowed === false ||
+                                            Boolean(resolvingExerciseIds[ex.id])
+                                          }
+                                          title={
+                                            selectedCourse.aiAllowed === false
+                                              ? 'Ative "IA permitida" no topo deste curso para resolver com IA'
+                                              : 'Resolver automaticamente com IA e enviar para o GitHub'
+                                          }
+                                          onClick={() => void handleResolveExerciseDirect(ex)}
+                                        >
+                                          {resolvingExerciseIds[ex.id] ? 'Enviando...' : 'Resolver'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn ghost"
+                                          onClick={() => void openInlinePdfPreview(pdfPath, ex.title)}
+                                        >
+                                          Visualizar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn ghost"
+                                          disabled={downloadingKey !== null}
+                                          title={
+                                            hasGeneratedPdf
+                                              ? 'Baixar PDF da resolução gerada'
+                                              : 'Baixar PDF do enunciado'
+                                          }
+                                          onClick={() => void triggerDownload(pdfPath, `ex-pdf-${ex.id}`)}
+                                        >
+                                          {downloadingKey === `ex-pdf-${ex.id}` ? 'Baixando...' : 'Baixar PDF'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </details>
+                        ))}
+
                       {filteredAssignments.length === 0 ? (
-                        <div className="puc-state">Nenhum trabalho neste filtro.</div>
+                        (displayCourseProjects.length === 0 && moduleExercises.length === 0) ||
+                        assignmentFilter !== 'all' ? (
+                          <div className="puc-state">Nenhum trabalho neste filtro.</div>
+                        ) : null
                       ) : (
                         <ul className="puc-list">
                           {filteredAssignments.map((a) => {
@@ -1823,6 +2259,7 @@ export default function PagePUC() {
                                       className={
                                         a.deliverableStatus === 'enviado_a_verificar' ? 'btn' : 'btn ghost'
                                       }
+                                      style={{ marginLeft: 'auto' }}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setAssistantTarget({
@@ -1835,26 +2272,6 @@ export default function PagePUC() {
                                         ? 'Abrir para verificar'
                                         : 'Assistente'}
                                     </button>
-                                  )}
-                                  {a.githubUrl && (
-                                    <a
-                                      href={a.githubUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      Ver no GitHub
-                                    </a>
-                                  )}
-                                  {a.htmlUrl && (
-                                    <a
-                                      href={a.htmlUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      Abrir no Canvas
-                                    </a>
                                   )}
                                 </div>
                               </li>
@@ -1894,55 +2311,165 @@ export default function PagePUC() {
                     )
                   ) : activeTab === 'grades' ? (
                     /* Extra #3: Aba Notas */
-                    courseGradesSummary.rows.length === 0 ? (
-                      <div className="puc-state">Nenhuma atividade avaliativa registrada neste curso.</div>
-                    ) : (
-                      <div className="puc-grades-wrap">
-                        <div className="puc-grades-total">
-                          Total corrigido:{' '}
-                          <strong>
-                            {courseGradesSummary.earned.toFixed(1)} / {courseGradesSummary.possible.toFixed(1)} pts
-                          </strong>
-                          {courseGradesSummary.possible > 0 && (
-                            <span className="puc-muted">
-                              {' '}
-                              ({Math.round((courseGradesSummary.earned / courseGradesSummary.possible) * 100)}%)
-                            </span>
-                          )}
-                        </div>
-                        <table className="puc-grades-table">
-                          <thead>
-                            <tr>
-                              <th>Atividade</th>
-                              <th>Status</th>
-                              <th>Nota</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {courseGradesSummary.rows.map((a) => {
-                              const badge = statusBadgeInfo(
-                                a.deliveryStatus,
-                                a.score,
-                                a.pointsPossible,
-                                a.grade
+                    <div className="puc-grades-wrap">
+                      <div className="puc-grades-total">
+                        <div className="puc-grades-total-row">
+                          <div>
+                            Total corrigido:{' '}
+                            <strong>
+                              {courseGradesSummary.earned.toFixed(1)} / {courseGradesSummary.possible.toFixed(1)} pts
+                            </strong>
+                            {courseGradesSummary.possible > 0 && (() => {
+                              const avgPct = Math.round(
+                                (courseGradesSummary.earned / courseGradesSummary.possible) * 100
+                              );
+                              const avgTone = getGradeTone(
+                                courseGradesSummary.earned,
+                                courseGradesSummary.possible,
+                                false
                               );
                               return (
-                                <tr key={a.id} onClick={() => setOpenAssignment(a)}>
-                                  <td>{a.name}</td>
-                                  <td>
-                                    <span className={`puc-badge tone-${badge.tone}`}>{badge.label}</span>
-                                  </td>
-                                  <td>
-                                    {a.score !== null ? a.score : a.grade || '—'}
-                                    {a.pointsPossible !== null ? ` / ${a.pointsPossible}` : ''}
-                                  </td>
-                                </tr>
+                                <span className={`puc-grade-pill tone-${avgTone}`}>
+                                  {' '}
+                                  ({avgPct}%)
+                                </span>
                               );
-                            })}
-                          </tbody>
-                        </table>
+                            })()}
+                          </div>
+                          <div className={`puc-grades-missing${courseGradesSummary.passed ? ' is-passed' : ''}`}>
+                            <span>
+                              Falta:{' '}
+                              <strong>
+                                {formatGradePoints(courseGradesSummary.missingForPassing)}/{PUC_PASSING_GRADE}
+                              </strong>
+                            </span>
+                            <span
+                              className={`puc-badge ${courseGradesSummary.passed ? 'tone-ok' : 'tone-warm'}`}
+                            >
+                              {courseGradesSummary.passed ? 'Média atingida' : `Média ${PUC_PASSING_GRADE}`}
+                            </span>
+                            <button
+                              type="button"
+                              className={`puc-grades-reset-btn${hasSimulatedGrades ? '' : ' is-hidden'}`}
+                              title="Restaurar notas reais"
+                              aria-label="Restaurar notas reais"
+                              disabled={!hasSimulatedGrades}
+                              tabIndex={hasSimulatedGrades ? 0 : -1}
+                              onClick={resetGradeSimulation}
+                            >
+                              <svg
+                                viewBox="0 0 24 24"
+                                width="14"
+                                height="14"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                                <path d="M3 3v5h5" />
+                              </svg>
+                            </button>
+                          </div>
+                        </div>
+                        <div
+                          className="puc-progress-track"
+                          role="progressbar"
+                          aria-label="Progresso até a média"
+                          aria-valuenow={Math.round(courseGradesSummary.progressPct)}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className={`puc-progress-fill tone-${
+                              Object.keys(simulatedScores).length > 0
+                                ? 'sim'
+                                : getGradeTone(courseGradesSummary.earned, PUC_PASSING_GRADE, false)
+                            }`}
+                            style={{ width: `${courseGradesSummary.progressPct}%` }}
+                          />
+                        </div>
                       </div>
-                    )
+                      {courseGradesSummary.rows.length === 0 ? (
+                        <div className="puc-state">Nenhuma atividade avaliativa registrada neste curso.</div>
+                      ) : (
+                        <div className={`puc-grades-table-wrap${courseGradesSummary.rows.length > 8 ? ' is-scrollable' : ''}`}>
+                          <table className="puc-grades-table">
+                            <colgroup>
+                              <col className="puc-grades-col-name" />
+                              <col className="puc-grades-col-status" />
+                              <col className="puc-grades-col-score" />
+                            </colgroup>
+                            <thead>
+                              <tr>
+                                <th>Atividade</th>
+                                <th>Status</th>
+                                <th>Nota</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {courseGradesSummary.rows.map((a) => {
+                                const badge = statusBadgeInfo(a.deliveryStatus);
+                                const isEditing = editingGradeId === a.id;
+                                const isSimulated = typeof simulatedScores[a.id] === 'number';
+                                const effectiveScore = isSimulated ? simulatedScores[a.id] : a.score;
+                                const gradeTone = getGradeTone(effectiveScore, a.pointsPossible, isSimulated);
+                                const displayScore = isSimulated
+                                  ? formatGradePoints(simulatedScores[a.id])
+                                  : a.score !== null
+                                    ? a.score
+                                    : a.grade || '—';
+                                return (
+                                  <tr key={a.id}>
+                                    <td className="puc-grade-name-cell" title={a.name}>{a.name}</td>
+                                    <td>
+                                      <span className={`puc-badge tone-${badge.tone}`}>{badge.label}</span>
+                                    </td>
+                                    <td
+                                      className="puc-grade-cell"
+                                      title="Clique para simular esta nota"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!isEditing) startGradeSimulation(a);
+                                      }}
+                                    >
+                                      {isEditing ? (
+                                        <span className="puc-grade-sim-inline">
+                                          <input
+                                            type="text"
+                                            inputMode="decimal"
+                                            className="puc-grade-sim-input"
+                                            autoFocus
+                                            value={editingGradeDraft}
+                                            onFocus={(e) => e.currentTarget.select()}
+                                            onChange={(e) => applyGradeDraft(a, e.target.value)}
+                                            onBlur={() => setEditingGradeId(null)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter' || e.key === 'Escape') {
+                                                e.preventDefault();
+                                                setEditingGradeId(null);
+                                              }
+                                            }}
+                                          />
+                                          {a.pointsPossible !== null ? ` / ${a.pointsPossible}` : ''}
+                                        </span>
+                                      ) : (
+                                        <span className={`puc-grade-pill tone-${gradeTone}`}>
+                                          {displayScore}
+                                          {a.pointsPossible !== null ? ` / ${a.pointsPossible}` : ''}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   ) : activeTab === 'pages' ? (
                     pages.length === 0 ? (
                       <div className="puc-state">
@@ -2014,12 +2541,11 @@ export default function PagePUC() {
                                     onClick={() =>
                                       void triggerDownload(
                                         `/api/puc/files/${f.id}/download`,
-                                        `file-${f.id}`,
-                                        true
+                                        `file-${f.id}`
                                       )
                                     }
                                   >
-                                    {downloadingKey === `file-${f.id}` ? 'Abrindo...' : 'Baixar'}
+                                    {downloadingKey === `file-${f.id}` ? 'Baixando...' : 'Baixar'}
                                   </button>
                                 </li>
                               ))}
@@ -2396,6 +2922,58 @@ export default function PagePUC() {
           </div>
         </div>
       )}
+      {pdfPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="puc-preview-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Pré-visualização: ${pdfPreview.title}`}
+            onClick={() => setPdfPreview(null)}
+          >
+            <div className="puc-preview-dialog" onClick={(e) => e.stopPropagation()}>
+              <div className="puc-modal-header">
+                <div>
+                  <span className="puc-muted">Pré-visualização do exercício</span>
+                  <h3>{pdfPreview.title}</h3>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    disabled={downloadingKey !== null}
+                    onClick={() =>
+                      void triggerDownload(pdfPreview.downloadPath, `preview-dl-${pdfPreview.title}`)
+                    }
+                  >
+                    Baixar PDF
+                  </button>
+                  <button type="button" className="btn" onClick={() => setPdfPreview(null)}>
+                    Fechar
+                  </button>
+                </div>
+              </div>
+              <div className="puc-preview-body">
+                {pdfPreview.loading ? (
+                  <div className="puc-state">Carregando pré-visualização...</div>
+                ) : pdfPreview.error ? (
+                  <div className="puc-feedback is-error" role="alert">
+                    {pdfPreview.error}
+                  </div>
+                ) : pdfPreview.url ? (
+                  <iframe
+                    title={pdfPreview.title}
+                    src={pdfPreview.url}
+                    className="puc-file-preview-iframe"
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
       {/* ---- Modal do Assistente de Trabalhos PUC ---- */}
       {assistantTarget && (
         <PucWorkAssistantModal
@@ -2413,6 +2991,9 @@ export default function PagePUC() {
                 .catch(() => undefined);
               api<MultiPartProjectSummary[]>(`/puc/assistant/projects?courseId=${selectedCourseId}`)
                 .then(setCourseProjects)
+                .catch(() => undefined);
+              api<PucModuleExercise[]>(`/puc/${selectedCourseId}/module-exercises`)
+                .then(setModuleExercises)
                 .catch(() => undefined);
             }
           }}

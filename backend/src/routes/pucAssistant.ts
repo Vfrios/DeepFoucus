@@ -472,8 +472,11 @@ export function createPucAssistantRouter(
       const effectiveCompleteness = deliverable.completeness_overridden
         ? { ...rawCompleteness, passed: true }
         : rawCompleteness;
+      const isInlinePreview = req.query.inline === '1' || req.query.inline === 'true';
+      const allowAgentPendingPdf =
+        deliverable.status === 'enviado_a_verificar' && markdown.trim().length > 0;
       const gate = canExportDeliverable(deliverable.status, markdown, effectiveCompleteness);
-      if (!gate.allowed) {
+      if (!gate.allowed && !allowAgentPendingPdf) {
         res.status(400).json({
           error: gate.reasons[0] || 'exportacao_bloqueada',
           reasons: gate.reasons,
@@ -505,8 +508,9 @@ export function createPucAssistantRouter(
         }));
 
       const fileName = `${sanitizeSegment(assignmentName, `entrega-${aid}`)}.pdf`;
+      const disposition = isInlinePreview ? 'inline' : 'attachment';
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}"`);
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Length', String(pdfBuffer.length));
       res.send(pdfBuffer);

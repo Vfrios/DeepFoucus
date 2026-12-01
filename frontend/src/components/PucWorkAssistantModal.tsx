@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../lib/api';
 import { formatSaoPauloDateTime, sanitizeCanvasHtml } from '../lib/canvasHtml';
 
@@ -301,6 +302,135 @@ const TIMELINE_TONE: Record<string, string> = {
   bloqueada: 'muted',
 };
 
+const QUICK_INSTRUCTION_PRESETS = [
+  { label: '+ Detalhado', text: 'Aprofundar tecnicamente cada tópico com argumentos sólidos e completos.' },
+  { label: '+ Objetivo', text: 'Manter respostas diretas, claras e bem estruturadas sem enrolação.' },
+  { label: '+ Com tabelas', text: 'Usar tabelas Markdown comparativas sempre que ajudar a organizar os dados.' },
+  { label: '+ Exemplos práticos', text: 'Incluir exemplos práticos concretos conectados ao contexto do projeto.' },
+  { label: '+ Rigor acadêmico', text: 'Usar linguagem acadêmica formal da área e referenciar conceitos clássicos.' },
+];
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderInlineMarkdown(escaped: string): string {
+  return escaped
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+}
+
+function renderMarkdownPreviewHtml(markdown: string): string {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inCode = false;
+  let inList = false;
+  let inTable = false;
+
+  const closeList = () => {
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+  };
+  const closeTable = () => {
+    if (inTable) {
+      out.push('</tbody></table>');
+      inTable = false;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim().startsWith('```')) {
+      closeList();
+      closeTable();
+      if (!inCode) {
+        out.push('<pre><code>');
+        inCode = true;
+      } else {
+        out.push('</code></pre>');
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) {
+      out.push(`${escapeHtml(line)}\n`);
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) {
+      closeList();
+      closeTable();
+      continue;
+    }
+
+    // Markdown table
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      closeList();
+      const cells = trimmed
+        .slice(1, -1)
+        .split('|')
+        .map((c) => renderInlineMarkdown(escapeHtml(c.trim())));
+      const isSeparator = cells.every((c) => /^:?-{2,}:?$/.test(c));
+      if (isSeparator) continue;
+      if (!inTable) {
+        const nextLine = (lines[i + 1] || '').trim();
+        const nextIsSep =
+          nextLine.startsWith('|') &&
+          nextLine
+            .slice(1, -1)
+            .split('|')
+            .every((c) => /^:?-{2,}:?$/.test(c.trim()));
+        if (nextIsSep) {
+          out.push(
+            `<table><thead><tr>${cells.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>`
+          );
+          inTable = true;
+          continue;
+        }
+        out.push('<table><tbody>');
+        inTable = true;
+      }
+      out.push(`<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`);
+      continue;
+    }
+    closeTable();
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      closeList();
+      const level = headingMatch[1].length;
+      out.push(`<h${level}>${renderInlineMarkdown(escapeHtml(headingMatch[2]))}</h${level}>`);
+      continue;
+    }
+
+    const listMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (listMatch) {
+      if (!inList) {
+        out.push('<ul>');
+        inList = true;
+      }
+      out.push(`<li>${renderInlineMarkdown(escapeHtml(listMatch[1]))}</li>`);
+      continue;
+    }
+
+    closeList();
+    out.push(`<p>${renderInlineMarkdown(escapeHtml(trimmed))}</p>`);
+  }
+
+  closeList();
+  closeTable();
+  if (inCode) out.push('</code></pre>');
+  return out.join('');
+}
+
 export default function PucWorkAssistantModal({
   courseId,
   assignmentId,
@@ -339,6 +469,16 @@ export default function PucWorkAssistantModal({
   const [publishingGh, setPublishingGh] = useState(false);
   const [togglingKind, setTogglingKind] = useState(false);
   const [mobilePane, setMobilePane] = useState<'editor' | 'brief' | 'timeline'>('editor');
+  const [timelineExpanded, setTimelineExpanded] = useState(true);
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
+  const [filePreview, setFilePreview] = useState<{
+    fileId: number;
+    title: string;
+    href: string;
+    url: string | null;
+    loading: boolean;
+    error: string;
+  } | null>(null);
 
   const loadWorkspace = useCallback(async (preserveError = false) => {
     setLoading(true);
@@ -677,12 +817,91 @@ export default function PucWorkAssistantModal({
     [data?.assignment.description]
   );
 
-  return (
+  const previewHtml = useMemo(
+    () => (editorMode === 'preview' ? renderMarkdownPreviewHtml(markdown) : ''),
+    [editorMode, markdown]
+  );
+
+  const wordCount = useMemo(() => {
+    const trimmed = markdown.trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).length;
+  }, [markdown]);
+
+  const handleTogglePreset = (presetText: string) => {
+    setCustomInstructions((prev) => {
+      const current = prev.trim();
+      if (current.includes(presetText)) {
+        return current
+          .replace(presetText, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+      }
+      return current ? `${current} ${presetText}` : presetText;
+    });
+  };
+
+  const handleStatementClick = async (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    const match = href.match(/\/files\/(\d+)/);
+    if (!match) return;
+
+    event.preventDefault();
+    const fileId = Number(match[1]);
+    const title =
+      anchor.getAttribute('title')?.trim() ||
+      anchor.textContent?.trim() ||
+      `Arquivo #${fileId}`;
+
+    setFilePreview({ fileId, title, href, url: null, loading: true, error: '' });
+    try {
+      const apiPath = `/api/puc/files/${fileId}/download`;
+      const { token } = await api<{ token: string }>('/puc/download-token', {
+        method: 'POST',
+        body: JSON.stringify({ path: apiPath }),
+      });
+      setFilePreview({
+        fileId,
+        title,
+        href,
+        url: `${apiPath}?dt=${encodeURIComponent(token)}&inline=1`,
+        loading: false,
+        error: '',
+      });
+    } catch (err) {
+      setFilePreview({
+        fileId,
+        title,
+        href,
+        url: null,
+        loading: false,
+        error: extractErr(err, 'Não foi possível carregar a pré-visualização do arquivo.'),
+      });
+    }
+  };
+
+  const handleApplyReviewToInstructions = () => {
+    const issues = data?.deliverable?.lastReview?.issues || [];
+    if (issues.length === 0) return;
+    const bullets = issues
+      .slice(0, 6)
+      .map((it) => `- [${it.location}] ${it.suggestion}`)
+      .join(' ');
+    setCustomInstructions(`Corrigir os pontos levantados na revisão anterior: ${bullets}`);
+    setFeedback('Pontos da revisão aplicados nas orientações. Clique em "Gerar entrega" para refinar.');
+  };
+
+  const modalContent = (
     <div
       className={`puc-modal-backdrop${isMobile ? ' is-sheet' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="Assistente de Trabalhos PUC"
+      data-no-shell-swipe="true"
       onClick={onClose}
     >
       <div
@@ -800,47 +1019,57 @@ export default function PucWorkAssistantModal({
 
               {/* Linha do tempo (SOMENTE para projetos multi-parte) */}
               {isMultiPart && data.project && (!isMobile || mobilePane === 'timeline') && (
-                <section className="puc-timeline-card">
+                <section className={`puc-timeline-card${timelineExpanded ? '' : ' is-collapsed'}`}>
                   <div className="puc-item-head">
-                    <strong>Linha do tempo — {data.project.title}</strong>
-                    <span className="puc-muted">
-                      {data.project.parts.length} parte(s) · envio sempre manual no Canvas
-                    </span>
+                    <div className="puc-timeline-title-wrap">
+                      <strong>Linha do tempo — {data.project.title}</strong>
+                      <span className="puc-muted">
+                        {data.project.parts.length} parte(s) · envio manual no Canvas
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="puc-hide-btn"
+                      onClick={() => setTimelineExpanded((v) => !v)}
+                    >
+                      {timelineExpanded ? 'Recolher' : 'Expandir'}
+                    </button>
                   </div>
-                  <div className="puc-timeline-steps">
-                    {data.project.parts.map((part) => {
-                      const active = part.assignmentId === assignmentId;
-                      const tone = TIMELINE_TONE[part.timelineState] || 'muted';
-                      return (
-                        <button
-                          key={part.assignmentId}
-                          type="button"
-                          className={`puc-timeline-step${active ? ' is-current' : ''}`}
-                          onClick={() => onSwitchAssignment(courseId, part.assignmentId)}
-                        >
-                          <div className="puc-item-head">
-                            <span className="puc-muted">Parte {part.order}</span>
-                            <span className={`puc-badge tone-${tone}`}>{part.timelineLabel}</span>
-                          </div>
-                          <strong className="puc-timeline-step-title">{part.name}</strong>
-                          <span className="puc-muted">
-                            Prazo: {formatSaoPauloDateTime(part.dueAt)}
-                          </span>
-                          {part.suggestedReviewAt && (
-                            <span className="puc-muted">
-                              Revisar até: {formatSaoPauloDateTime(part.suggestedReviewAt)}
-                            </span>
-                          )}
-                          {part.score !== null && (
-                            <span className="puc-muted">
-                              Nota: {part.score}
-                              {part.pointsPossible !== null ? `/${part.pointsPossible}` : ''}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {timelineExpanded && (
+                    <div className="puc-timeline-steps">
+                      {data.project.parts.map((part) => {
+                        const active = part.assignmentId === assignmentId;
+                        const tone = TIMELINE_TONE[part.timelineState] || 'muted';
+                        const reviewTip = part.suggestedReviewAt
+                          ? `Revisar até: ${formatSaoPauloDateTime(part.suggestedReviewAt)}`
+                          : undefined;
+                        return (
+                          <button
+                            key={part.assignmentId}
+                            type="button"
+                            className={`puc-timeline-step${active ? ' is-current' : ''}`}
+                            title={reviewTip ? `${part.name} · ${reviewTip}` : part.name}
+                            onClick={() => onSwitchAssignment(courseId, part.assignmentId)}
+                          >
+                            <div className="puc-item-head">
+                              <span className="puc-muted">Parte {part.order}</span>
+                              <span className={`puc-badge tone-${tone}`}>{part.timelineLabel}</span>
+                            </div>
+                            <strong className="puc-timeline-step-title">{part.name}</strong>
+                            <div className="puc-timeline-step-foot">
+                              <span className="puc-muted">{formatSaoPauloDateTime(part.dueAt)}</span>
+                              {part.score !== null && (
+                                <strong className="puc-timeline-step-grade">
+                                  {part.score}
+                                  {part.pointsPossible !== null ? `/${part.pointsPossible}` : ''}
+                                </strong>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -854,6 +1083,7 @@ export default function PucWorkAssistantModal({
                       {safeDescription ? (
                         <div
                           className="puc-rich-html"
+                          onClick={(e) => void handleStatementClick(e)}
                           dangerouslySetInnerHTML={{ __html: safeDescription }}
                         />
                       ) : (
@@ -968,6 +1198,22 @@ export default function PucWorkAssistantModal({
                           onChange={(e) => setCustomInstructions(e.target.value)}
                           disabled={generating || analyzing || !data.canGenerate}
                         />
+                        <div className="puc-gen-presets" aria-label="Atalhos de orientação">
+                          {QUICK_INSTRUCTION_PRESETS.map((preset) => {
+                            const active = customInstructions.includes(preset.text);
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                className={`puc-suggestion-chip${active ? ' is-on' : ''}`}
+                                disabled={generating || analyzing || !data.canGenerate}
+                                onClick={() => handleTogglePreset(preset.text)}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                         {!data.canGenerate && data.generateBlockedReason && (
                           <p className="puc-feedback is-error">{data.generateBlockedReason}</p>
                         )}
@@ -1163,26 +1409,6 @@ export default function PucWorkAssistantModal({
                       </div>
                     )}
 
-                    {/* Metadados da Capa (só pede integrantes se o trabalho for em grupo!) */}
-                    {!isHandwritten && (
-                      <div className="puc-cover-fields">
-                        <input
-                          type="text"
-                          placeholder="Seu nome (capa do PDF)"
-                          value={studentName}
-                          onChange={(e) => setStudentName(e.target.value)}
-                        />
-                        {isGroup && (
-                          <input
-                            type="text"
-                            placeholder="Integrantes do grupo separados por vírgula"
-                            value={groupMembersInput}
-                            onChange={(e) => setGroupMembersInput(e.target.value)}
-                          />
-                        )}
-                      </div>
-                    )}
-
                     {/* Alerta de enunciado alterado no Canvas (nunca regera sozinho) */}
                     {data.deliverable?.statementChanged && (
                       <div className="puc-placeholder-alert" role="alert">
@@ -1205,23 +1431,79 @@ export default function PucWorkAssistantModal({
                       </div>
                     )}
 
-                    {/* Editor Markdown */}
-                    <textarea
-                      className="puc-markdown-editor"
-                      placeholder='Clique em "Gerar entrega" para analisar o enunciado ("O que entendi") e gerar as respostas, ou escreva diretamente aqui...'
-                      value={markdown}
-                      onChange={(e) => {
-                        setMarkdown(e.target.value);
-                        if (
-                          status === 'rascunho' ||
-                          status === 'enviado_a_verificar' ||
-                          status === 'entrega_gerada' ||
-                          status === 'validada'
-                        ) {
-                          setStatus('revisada_por_mim');
-                        }
-                      }}
-                    />
+                    {/* Editor Markdown + Visualização */}
+                    <div className="puc-editor-card">
+                      <div className="puc-editor-toolbar">
+                        <div className="puc-editor-mode-tabs">
+                          <button
+                            type="button"
+                            className={`puc-filter-pill${editorMode === 'edit' ? ' is-on' : ''}`}
+                            onClick={() => setEditorMode('edit')}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className={`puc-filter-pill${editorMode === 'preview' ? ' is-on' : ''}`}
+                            onClick={() => setEditorMode('preview')}
+                          >
+                            Visualizar
+                          </button>
+                        </div>
+                        <div className="puc-editor-stats">
+                          <span className="puc-muted">{wordCount} palavras</span>
+                          {hasUnsavedChanges && (
+                            <span className="puc-badge tone-warm">Não salvo</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {!isHandwritten && (
+                        <div className="puc-cover-fields">
+                          <input
+                            type="text"
+                            placeholder="Seu nome (capa do PDF)"
+                            value={studentName}
+                            onChange={(e) => setStudentName(e.target.value)}
+                          />
+                          {isGroup && (
+                            <input
+                              type="text"
+                              placeholder="Integrantes do grupo separados por vírgula"
+                              value={groupMembersInput}
+                              onChange={(e) => setGroupMembersInput(e.target.value)}
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      {editorMode === 'edit' ? (
+                        <textarea
+                          className="puc-markdown-editor"
+                          placeholder='Clique em "Gerar entrega" para analisar o enunciado ("O que entendi") e gerar as respostas, ou escreva diretamente aqui...'
+                          value={markdown}
+                          onChange={(e) => {
+                            setMarkdown(e.target.value);
+                            if (
+                              status === 'rascunho' ||
+                              status === 'enviado_a_verificar' ||
+                              status === 'entrega_gerada' ||
+                              status === 'validada'
+                            ) {
+                              setStatus('revisada_por_mim');
+                            }
+                          }}
+                        />
+                      ) : (
+                        <div className="puc-markdown-preview puc-rich-html">
+                          {markdown.trim() ? (
+                            <div dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                          ) : (
+                            <p className="puc-muted">Nenhum conteúdo para visualizar ainda.</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     {/* Controles de Status (enviado a verificar -> revisada -> verificado -> No GitHub), Salvar, Revisar e Exportar */}
                     <div className="puc-assistant-actions">
@@ -1375,50 +1657,6 @@ export default function PucWorkAssistantModal({
                                 : 'Salvar no GitHub'}
                           </button>
                         )}
-                      </div>
-                      {data.deliverable?.hasPendingGithub &&
-                        (data.deliverable.pendingFolderUrl || data.deliverable.pendingHtmlUrl) && (
-                          <div className="puc-export-row">
-                            <a
-                              href={data.deliverable.pendingFolderUrl || data.deliverable.pendingHtmlUrl || '#'}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn ghost"
-                            >
-                              Ver em pendentes/ (GitHub)
-                            </a>
-                          </div>
-                        )}
-                      {data.github?.configured &&
-                        (Boolean(data.github?.expired) || (!canPublishGithub && status !== 'entrega_gerada')) &&
-                        markdown.trim().length > 0 && (
-                          <p className="puc-muted" style={{ margin: '4px 0 0', fontSize: '0.8rem' }}>
-                            {data.github?.authError
-                              ? `GitHub bloqueado (HTTP ${data.github.authError}): o token foi rejeitado ou não tem permissão Contents (Read and write) neste repositório. Abra o painel "GitHub" no topo da página PUC, teste a conexão e salve novamente.`
-                              : data.github?.expired
-                                ? 'Token do GitHub expirado ou inválido — abra o painel "GitHub" no topo da página PUC para atualizar o token.'
-                                : completenessFailed
-                                  ? 'Para liberar "Validada (pronta)" e "Salvar no GitHub", responda as questões faltantes ou marque a confirmação na barra de Completude acima.'
-                                  : localPlaceholders.length > 0
-                                    ? 'Remova os marcadores [PREENCHER] para validar e salvar no GitHub.'
-                                    : status !== 'validada'
-                                      ? 'Clique em "Validada (pronta)" acima para liberar o botão "Salvar no GitHub".'
-                                      : hasUnsavedChanges
-                                        ? 'Há alterações não salvas — clique em "Validada (pronta)" para salvar e liberar "Salvar no GitHub".'
-                                        : ''}
-                          </p>
-                        )}
-                      <div className="puc-export-row">
-                        {data.deliverable?.lastPublishedUrl && (
-                          <a
-                            href={data.deliverable.lastPublishedFolderUrl || data.deliverable.lastPublishedUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn ghost"
-                          >
-                            Ver no GitHub (v{data.deliverable.lastPublishedVersion})
-                          </a>
-                        )}
                         <button
                           type="button"
                           className="btn ghost"
@@ -1446,7 +1684,47 @@ export default function PucWorkAssistantModal({
                             Baixar código (.zip)
                           </button>
                         )}
+                        {data.deliverable?.lastPublishedUrl && (
+                          <a
+                            href={data.deliverable.lastPublishedFolderUrl || data.deliverable.lastPublishedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn ghost"
+                          >
+                            Ver no GitHub (v{data.deliverable.lastPublishedVersion})
+                          </a>
+                        )}
+                        {data.deliverable?.hasPendingGithub &&
+                          (data.deliverable.pendingFolderUrl || data.deliverable.pendingHtmlUrl) && (
+                            <a
+                              href={data.deliverable.pendingFolderUrl || data.deliverable.pendingHtmlUrl || '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn ghost"
+                            >
+                              Ver em pendentes/ (GitHub)
+                            </a>
+                          )}
                       </div>
+                      {data.github?.configured &&
+                        (Boolean(data.github?.expired) || (!canPublishGithub && status !== 'entrega_gerada')) &&
+                        markdown.trim().length > 0 && (
+                          <p className="puc-muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
+                            {data.github?.authError
+                              ? `GitHub bloqueado (HTTP ${data.github.authError}): o token foi rejeitado ou não tem permissão Contents (Read and write) neste repositório. Abra o painel "GitHub" no topo da página PUC, teste a conexão e salve novamente.`
+                              : data.github?.expired
+                                ? 'Token do GitHub expirado ou inválido — abra o painel "GitHub" no topo da página PUC para atualizar o token.'
+                                : completenessFailed
+                                  ? 'Para liberar "Verificado" e "Salvar no GitHub", responda as questões faltantes ou marque a confirmação na barra de Completude acima.'
+                                  : localPlaceholders.length > 0
+                                    ? 'Remova os marcadores [PREENCHER] para validar e salvar no GitHub.'
+                                    : status !== 'validada'
+                                      ? 'Clique em "Verificado" acima para liberar o botão "Salvar no GitHub".'
+                                      : hasUnsavedChanges
+                                        ? 'Há alterações não salvas — clique em "Verificado" para salvar e liberar "Salvar no GitHub".'
+                                        : ''}
+                          </p>
+                        )}
                     </div>
 
                     {/* Resultado da Revisão com IA (2º passe) */}
@@ -1457,9 +1735,20 @@ export default function PucWorkAssistantModal({
                             Revisão com IA ({data.deliverable.lastReview.providerLabel} ·{' '}
                             {data.deliverable.lastReview.model})
                           </strong>
-                          <span className="puc-muted">
-                            {formatSaoPauloDateTime(data.deliverable.lastReview.reviewedAt)}
-                          </span>
+                          <div className="puc-assignment-actions">
+                            {data.deliverable.lastReview.issues.length > 0 && data.course.aiAllowed && (
+                              <button
+                                type="button"
+                                className="puc-hide-btn"
+                                onClick={handleApplyReviewToInstructions}
+                              >
+                                Aplicar pontos nas orientações
+                              </button>
+                            )}
+                            <span className="puc-muted">
+                              {formatSaoPauloDateTime(data.deliverable.lastReview.reviewedAt)}
+                            </span>
+                          </div>
                         </div>
                         <p className="puc-review-summary">{data.deliverable.lastReview.summary}</p>
                         {data.deliverable.lastReview.issues.length === 0 ? (
@@ -1559,6 +1848,67 @@ export default function PucWorkAssistantModal({
           )}
         </div>
       </div>
+
+      {filePreview && (
+        <div
+          className="puc-preview-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Pré-visualização: ${filePreview.title}`}
+          onClick={() => setFilePreview(null)}
+        >
+          <div className="puc-preview-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="puc-modal-header">
+              <div>
+                <span className="puc-muted">Pré-visualização do anexo</span>
+                <h3>{filePreview.title}</h3>
+              </div>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() =>
+                    void onTriggerDownload(
+                      `/api/puc/files/${filePreview.fileId}/download`,
+                      `preview-file-${filePreview.fileId}`
+                    )
+                  }
+                >
+                  Baixar
+                </button>
+                <a
+                  href={filePreview.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn ghost"
+                >
+                  Abrir no Canvas
+                </a>
+                <button type="button" className="btn" onClick={() => setFilePreview(null)}>
+                  Fechar
+                </button>
+              </div>
+            </div>
+            <div className="puc-preview-body">
+              {filePreview.loading ? (
+                <div className="puc-state">Carregando pré-visualização...</div>
+              ) : filePreview.error ? (
+                <div className="puc-feedback is-error" role="alert">
+                  {filePreview.error}
+                </div>
+              ) : filePreview.url ? (
+                <iframe
+                  title={filePreview.title}
+                  src={filePreview.url}
+                  className="puc-file-preview-iframe"
+                />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }
