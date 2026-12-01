@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response, Router } from 'express';
-import { askCanvasAI } from '../lib/canvasAi';
+import { askCanvasAI, AskHistoryTurn, MAX_CONVERSATION_TURNS } from '../lib/canvasAi';
 import {
   CanvasApiError,
   getCourseAssignment,
@@ -372,8 +372,24 @@ r.post('/ask', async (req, res, next) => {
       return;
     }
 
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const history: AskHistoryTurn[] = rawHistory
+      .filter((h: any) => h && typeof h.question === 'string' && typeof h.answer === 'string')
+      .map((h: any) => ({
+        question: h.question.trim().slice(0, 400),
+        answer: h.answer.trim().slice(0, 1500),
+      }))
+      .filter((h: AskHistoryTurn) => h.question.length > 0 && h.answer.length > 0);
+
+    if (history.length >= MAX_CONVERSATION_TURNS) {
+      res.status(400).json({
+        error: `Limite de ${MAX_CONVERSATION_TURNS} perguntas por conversa atingido. Clique em "Nova conversa" para continuar.`,
+      });
+      return;
+    }
+
     const db = await getDb();
-    const result = await askCanvasAI(db, rawQuestion);
+    const result = await askCanvasAI(db, rawQuestion, history);
     res.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erro ao consultar o assistente.';

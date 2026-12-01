@@ -758,12 +758,21 @@ export default function PagePUC() {
     }
   };
 
+  const MAX_AI_TURNS = 3;
+  const aiTurnsUsed = chatHistory.filter((t) => !t.error).length;
+  const aiLimitReached = aiTurnsUsed >= MAX_AI_TURNS;
+
   const handleAskQuestion = async (questionText: string) => {
     const q = questionText.trim().slice(0, 400);
-    if (!q || aiBusy) return;
+    if (!q || aiBusy || aiLimitReached) return;
     setAiBusy(true);
     setAiInput('');
     setAiOpen(true);
+
+    const historyPayload = chatHistory
+      .filter((t) => !t.loading && !t.error && t.answer)
+      .slice(-(MAX_AI_TURNS - 1))
+      .map((t) => ({ question: t.question, answer: t.answer as string }));
 
     const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setChatHistory((prev) => [...prev, { id: entryId, question: q, loading: true }]);
@@ -771,7 +780,7 @@ export default function PagePUC() {
     try {
       const res = await api<{ answer: string; items: AskItemRef[] }>('/puc/ask', {
         method: 'POST',
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({ question: q, history: historyPayload }),
       });
       setChatHistory((prev) =>
         prev.map((item) =>
@@ -1466,10 +1475,17 @@ export default function PagePUC() {
       {aiOpen && (
         <section className="puc-ai-box" aria-label="Assistente IA da PUC">
           <div className="puc-ai-head">
-            <strong>Perguntar sobre seus cursos (IA)</strong>
+            <strong>
+              Perguntar sobre seus cursos (IA)
+              {aiTurnsUsed > 0 && (
+                <span className="puc-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: '0.85em' }}>
+                  ({aiTurnsUsed}/{MAX_AI_TURNS} perguntas)
+                </span>
+              )}
+            </strong>
             {chatHistory.length > 0 && (
               <button type="button" className="puc-hide-btn" onClick={() => setChatHistory([])}>
-                Limpar histórico
+                Nova conversa
               </button>
             )}
           </div>
@@ -1479,7 +1495,7 @@ export default function PagePUC() {
                 key={q}
                 type="button"
                 className="puc-suggestion-chip"
-                disabled={aiBusy}
+                disabled={aiBusy || aiLimitReached}
                 onClick={() => void handleAskQuestion(q)}
               >
                 {q}
@@ -1521,25 +1537,40 @@ export default function PagePUC() {
               ))}
             </div>
           )}
-          <form
-            className="puc-ai-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleAskQuestion(aiInput);
-            }}
-          >
-            <input
-              type="text"
-              maxLength={400}
-              placeholder='Ex.: "O que falta entregar de IHC?" ou "Quando é a prova de AED?"'
-              value={aiInput}
-              onChange={(e) => setAiInput(e.target.value)}
-              disabled={aiBusy}
-            />
-            <button type="submit" className="btn" disabled={aiBusy || !aiInput.trim()}>
-              {aiBusy ? 'Consultando...' : 'Perguntar'}
-            </button>
-          </form>
+          {aiLimitReached ? (
+            <div className="puc-ai-form" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <span className="puc-muted">
+                Limite de {MAX_AI_TURNS} perguntas por conversa atingido. Inicie uma nova conversa para continuar.
+              </span>
+              <button type="button" className="btn" onClick={() => setChatHistory([])}>
+                Nova conversa
+              </button>
+            </div>
+          ) : (
+            <form
+              className="puc-ai-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleAskQuestion(aiInput);
+              }}
+            >
+              <input
+                type="text"
+                maxLength={400}
+                placeholder={
+                  aiTurnsUsed > 0
+                    ? `Continue a conversa (pergunta ${aiTurnsUsed + 1} de ${MAX_AI_TURNS})...`
+                    : 'Ex.: "O que falta entregar de IHC?" ou "Quando é a prova de AED?"'
+                }
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                disabled={aiBusy}
+              />
+              <button type="submit" className="btn" disabled={aiBusy || !aiInput.trim()}>
+                {aiBusy ? 'Consultando...' : 'Perguntar'}
+              </button>
+            </form>
+          )}
         </section>
       )}
 
