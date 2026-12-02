@@ -139,6 +139,30 @@ interface GithubPublicationRecord {
   contentHash: string;
 }
 
+export interface AssistantGenerationJob {
+  jobId: string;
+  courseId: number;
+  assignmentId: number;
+  courseName: string;
+  assignmentName: string;
+  status: 'running' | 'completed' | 'failed';
+  stage: string;
+  error: string | null;
+  result: {
+    status: DeliverableStatus;
+    statusLabel: string;
+    provider: string;
+    providerLabel: string;
+    model: string;
+    visionPagesUsed: number;
+    completeness: CompletenessCheckResult;
+    validationWarnings: string[];
+  } | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string | null;
+}
+
 interface GithubStatusSummary {
   configured: boolean;
   owner: string;
@@ -232,6 +256,7 @@ interface AssistantWorkspaceResponse {
     updatedAt: string | null;
   } | null;
   github?: GithubStatusSummary;
+  generationJob?: AssistantGenerationJob | null;
   providers: ProviderOption[];
 }
 
@@ -464,7 +489,9 @@ export default function PucWorkAssistantModal({
   const [overrideCompleteness, setOverrideCompleteness] = useState(false);
 
   // Action states
-  const [generating, setGenerating] = useState(false);
+  const [startingGeneration, setStartingGeneration] = useState(false);
+  const [activeJob, setActiveJob] = useState<AssistantGenerationJob | null>(null);
+  const generating = startingGeneration || activeJob?.status === 'running';
   const [saving, setSaving] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [publishingGh, setPublishingGh] = useState(false);
@@ -499,6 +526,22 @@ export default function PucWorkAssistantModal({
           ? res.deliverable.groupMembers
           : res.course.groupMembers || [];
       setGroupMembersInput(members.join(', '));
+      if (res.generationJob?.status === 'running') {
+        setActiveJob(res.generationJob);
+      } else {
+        setActiveJob(res.generationJob || null);
+        if (
+          !preserveError &&
+          res.generationJob?.status === 'failed' &&
+          res.generationJob.error &&
+          (!res.deliverable?.updatedAt ||
+            (res.generationJob.finishedAt &&
+              new Date(res.generationJob.finishedAt).getTime() >=
+                new Date(res.deliverable.updatedAt).getTime()))
+        ) {
+          setError(`Última geração em segundo plano falhou: ${res.generationJob.error}`);
+        }
+      }
     } catch (err) {
       setError(extractErr(err, 'Não foi possível carregar o Assistente de Trabalhos.'));
     } finally {
@@ -510,8 +553,67 @@ export default function PucWorkAssistantModal({
     setUnderstanding(null);
     setManualStatement('');
     setConfirmedDivergence(false);
+    setActiveJob(null);
+    setStartingGeneration(false);
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  // Polling da geração em segundo plano enquanto houver job ativo para este trabalho
+  useEffect(() => {
+    if (
+      !activeJob ||
+      activeJob.status !== 'running' ||
+      activeJob.courseId !== courseId ||
+      activeJob.assignmentId !== assignmentId
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await api<{ ok: boolean; job: AssistantGenerationJob | null }>(
+          `/puc/assistant/deliverables/${courseId}/${assignmentId}/generate-status`
+        );
+        if (cancelled || !res.job) return;
+        setActiveJob(res.job);
+
+        if (res.job.status === 'completed') {
+          const r = res.job.result;
+          if (r) {
+            const visionNote = r.visionPagesUsed ? ` · Visão (${r.visionPagesUsed} pág.)` : '';
+            const compNote =
+              r.completeness && r.completeness.expectedCount > 0
+                ? r.completeness.passed
+                  ? ` · ${r.completeness.answeredCount}/${r.completeness.expectedCount} questões respondidas`
+                  : ` · Atenção: faltam questões ${r.completeness.missingNumbers.join(', ')}`
+                : '';
+            setFeedback(
+              `Rascunho gerado via ${r.providerLabel} (${r.model})${visionNote}${compNote}. Revise e valide antes de salvar no GitHub.`
+            );
+          } else {
+            setFeedback('Rascunho gerado com sucesso. Revise e valide antes de salvar no GitHub.');
+          }
+          await loadWorkspace();
+          onUpdated?.();
+        } else if (res.job.status === 'failed') {
+          setError(res.job.error || 'Falha ao gerar entrega.');
+          onUpdated?.();
+        }
+      } catch {
+        // Falha temporária de rede durante polling: tenta novamente no próximo ciclo
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeJob?.jobId, activeJob?.status, activeJob?.courseId, activeJob?.assignmentId, courseId, assignmentId, loadWorkspace, onUpdated]);
 
   const localPlaceholders = useMemo(() => findLocalPlaceholders(markdown), [markdown]);
   const hasUnsavedChanges = useMemo(
@@ -611,7 +713,7 @@ export default function PucWorkAssistantModal({
     }
   };
 
-  // Etapa 2: só gera após o usuário clicar em "Confirmar e gerar"
+  // Etapa 2: só gera após o usuário clicar em "Confirmar e gerar" (continua em segundo plano mesmo se sair)
   const handleConfirmAndGenerate = async () => {
     if (generating || !data?.canGenerate || !understanding) return;
     if (!understanding.canProceed && !manualStatement.trim()) {
@@ -626,18 +728,15 @@ export default function PucWorkAssistantModal({
       return;
     }
 
-    setGenerating(true);
+    setStartingGeneration(true);
     setError('');
     setFeedback('');
     try {
       const res = await api<{
         ok: boolean;
-        providerLabel: string;
-        model: string;
-        currentMarkdown: string;
-        status: DeliverableStatus;
-        visionPagesUsed?: number;
-        completeness?: CompletenessCheckResult;
+        background?: boolean;
+        alreadyRunning?: boolean;
+        job: AssistantGenerationJob;
       }>(`/puc/assistant/deliverables/${courseId}/${assignmentId}/generate`, {
         method: 'POST',
         body: JSON.stringify({
@@ -651,25 +750,13 @@ export default function PucWorkAssistantModal({
           groupMembers: understanding.isGroup ? parsedGroupMembers : [],
         }),
       });
-      setMarkdown(res.currentMarkdown);
-      setStatus(res.status);
       setUnderstanding(null);
-      const visionNote = res.visionPagesUsed ? ` · Visão (${res.visionPagesUsed} pág.)` : '';
-      const compNote =
-        res.completeness && res.completeness.expectedCount > 0
-          ? res.completeness.passed
-            ? ` · ${res.completeness.answeredCount}/${res.completeness.expectedCount} questões respondidas`
-            : ` · Atenção: faltam questões ${res.completeness.missingNumbers.join(', ')}`
-          : '';
-      setFeedback(
-        `Rascunho gerado via ${res.providerLabel} (${res.model})${visionNote}${compNote}. Revise e valide antes de salvar no GitHub.`
-      );
-      await loadWorkspace();
+      setActiveJob(res.job);
       onUpdated?.();
     } catch (err) {
-      setError(extractErr(err, 'Falha ao gerar entrega.'));
+      setError(extractErr(err, 'Falha ao iniciar geração da entrega.'));
     } finally {
-      setGenerating(false);
+      setStartingGeneration(false);
     }
   };
 
@@ -1197,11 +1284,13 @@ export default function PucWorkAssistantModal({
                             disabled={generating || analyzing || !data.canGenerate}
                             onClick={() => void handleAnalyzeUnderstanding()}
                           >
-                            {analyzing
-                              ? 'Analisando enunciado...'
-                              : isMultiPart && prevPartGraded
-                                ? 'Gerar entrega da próxima parte'
-                                : 'Gerar entrega'}
+                            {generating
+                              ? 'Gerando em segundo plano...'
+                              : analyzing
+                                ? 'Analisando enunciado...'
+                                : isMultiPart && prevPartGraded
+                                  ? 'Gerar entrega da próxima parte'
+                                  : 'Gerar entrega'}
                           </button>
                         </div>
                         <input
@@ -1234,6 +1323,19 @@ export default function PucWorkAssistantModal({
                     ) : (
                       <div className="puc-feedback">
                         IA desativada neste curso (interruptor "IA permitida" desligado).
+                      </div>
+                    )}
+
+                    {/* Banner de geração em segundo plano */}
+                    {generating && (
+                      <div className="puc-completeness-bar is-ok" role="status" aria-live="polite">
+                        <div>
+                          <strong>Gerando entrega em segundo plano...</strong>
+                          {activeJob?.stage ? <span> · {activeJob.stage}</span> : null}
+                        </div>
+                        <p className="puc-muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
+                          Você pode fechar esta janela ou mudar de aba — a geração continuará automaticamente e ficará salva ao concluir.
+                        </p>
                       </div>
                     )}
 

@@ -11,7 +11,7 @@ import {
   sanitizeCanvasHtml,
   statusBadgeInfo,
 } from '../lib/canvasHtml';
-import PucWorkAssistantModal, { DeliverableStatus } from './PucWorkAssistantModal';
+import PucWorkAssistantModal, { AssistantGenerationJob, DeliverableStatus } from './PucWorkAssistantModal';
 import PucGithubConfigPanel, { GithubConfigStatus } from './PucGithubConfigPanel';
 import PucAgentPanel from './PucAgentPanel';
 
@@ -456,6 +456,12 @@ export default function PagePUC() {
   const [allProjects, setAllProjects] = useState<MultiPartProjectSummary[]>([]);
   const [awaitingReviewItems, setAwaitingReviewItems] = useState<AwaitingReviewItem[]>([]);
   const [readyToSubmitItems, setReadyToSubmitItems] = useState<ReadyToSubmitItem[]>([]);
+  const [activeGenerations, setActiveGenerations] = useState<AssistantGenerationJob[]>([]);
+  const [completedBgNotice, setCompletedBgNotice] = useState<{
+    courseId: number;
+    assignmentId: number;
+    assignmentName: string;
+  } | null>(null);
   const [showAwaitingReview, setShowAwaitingReview] = useState(false);
   const [showReadyToSubmit, setShowReadyToSubmit] = useState(false);
   const [togglingAiCourseId, setTogglingAiCourseId] = useState<number | null>(null);
@@ -499,11 +505,13 @@ export default function PagePUC() {
           awaitingReviewCount: number;
           readyToSubmitCount?: number;
           readyToSubmitItems?: ReadyToSubmitItem[];
+          activeGenerations?: AssistantGenerationJob[];
           items: AwaitingReviewItem[];
         }>('/puc/assistant/summary').catch(() => ({
           awaitingReviewCount: 0,
           readyToSubmitCount: 0,
           readyToSubmitItems: [],
+          activeGenerations: [],
           items: [],
         })),
         api<MultiPartProjectSummary[]>('/puc/assistant/projects').catch(() => []),
@@ -515,6 +523,7 @@ export default function PagePUC() {
       setUpcoming(up);
       setAwaitingReviewItems(revSum.items || []);
       setReadyToSubmitItems(revSum.readyToSubmitItems || []);
+      setActiveGenerations(revSum.activeGenerations || []);
       setAllProjects(projs || []);
       setGithubStatus(ghCfg);
       const tokenExpiringVerySoon =
@@ -539,6 +548,61 @@ export default function PagePUC() {
       setLoadingInit(false);
     }
   }, []);
+
+  // Acompanha gerações do Modo Assistente em segundo plano mesmo após fechar o modal
+  useEffect(() => {
+    if (activeGenerations.length === 0) return;
+
+    let cancelled = false;
+    const prevJobs = activeGenerations;
+    const timer = window.setInterval(() => {
+      void api<{
+        awaitingReviewCount: number;
+        readyToSubmitCount?: number;
+        readyToSubmitItems?: ReadyToSubmitItem[];
+        activeGenerations?: AssistantGenerationJob[];
+        items: AwaitingReviewItem[];
+      }>('/puc/assistant/summary')
+        .then((revSum) => {
+          if (cancelled) return;
+          const nextActive = revSum.activeGenerations || [];
+          setAwaitingReviewItems(revSum.items || []);
+          setReadyToSubmitItems(revSum.readyToSubmitItems || []);
+          setActiveGenerations(nextActive);
+
+          const finishedJob = prevJobs.find(
+            (oldJob) => !nextActive.some((cur) => cur.jobId === oldJob.jobId)
+          );
+          if (finishedJob) {
+            if (
+              !assistantTarget ||
+              assistantTarget.courseId !== finishedJob.courseId ||
+              assistantTarget.assignmentId !== finishedJob.assignmentId
+            ) {
+              setCompletedBgNotice({
+                courseId: finishedJob.courseId,
+                assignmentId: finishedJob.assignmentId,
+                assignmentName: finishedJob.assignmentName,
+              });
+            }
+            if (selectedCourseId) {
+              api<PucAssignment[]>(`/puc/${selectedCourseId}/assignments`)
+                .then(setAssignments)
+                .catch(() => undefined);
+              api<MultiPartProjectSummary[]>(`/puc/assistant/projects?courseId=${selectedCourseId}`)
+                .then(setCourseProjects)
+                .catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => undefined);
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeGenerations, assistantTarget, selectedCourseId]);
 
   useEffect(() => {
     void loadBaseData();
@@ -1528,6 +1592,64 @@ export default function PagePUC() {
           </p>
         )}
         {syncFeedback && <p className="puc-feedback">{syncFeedback}</p>}
+        {activeGenerations.length > 0 && (
+          <div className="puc-feedback is-ok" role="status" aria-live="polite">
+            {activeGenerations.map((job) => (
+              <div
+                key={job.jobId}
+                className="puc-item-head"
+                style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
+              >
+                <span>
+                  <strong>Gerando entrega em segundo plano:</strong> {job.assignmentName}
+                  {job.stage ? ` · ${job.stage}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="puc-hide-btn"
+                  onClick={() => {
+                    setCompletedBgNotice(null);
+                    setAssistantTarget({ courseId: job.courseId, assignmentId: job.assignmentId });
+                  }}
+                >
+                  Abrir assistente
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {completedBgNotice && (
+          <div className="puc-feedback is-ok" role="status">
+            <div className="puc-item-head" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span>
+                <strong>Geração em segundo plano finalizada:</strong> {completedBgNotice.assignmentName}
+              </span>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="puc-hide-btn"
+                  onClick={() => {
+                    const target = completedBgNotice;
+                    setCompletedBgNotice(null);
+                    setAssistantTarget({
+                      courseId: target.courseId,
+                      assignmentId: target.assignmentId,
+                    });
+                  }}
+                >
+                  Abrir entrega
+                </button>
+                <button
+                  type="button"
+                  className="puc-hide-btn"
+                  onClick={() => setCompletedBgNotice(null)}
+                >
+                  Dispensar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {downloadError && (
           <p className="puc-feedback is-error" role="alert">
             {downloadError}

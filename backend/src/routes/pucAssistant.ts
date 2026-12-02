@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import { getCanvasToken, markCanvasToken401 } from '../lib/canvasAuth';
 import { getDb } from '../lib/mongo';
@@ -21,6 +22,7 @@ import {
   canValidateDeliverable,
   checkAnswerCompleteness,
   classifyAssignmentsForCourse,
+  CompletenessCheckResult,
   computePartTimelineState,
   CourseLessonSummary,
   DELIVERABLE_STATUS_LABEL,
@@ -422,6 +424,408 @@ function cleanGroupMembers(raw: unknown): string[] {
     out.push(trimmed);
   }
   return out.slice(0, 15);
+}
+
+// ---- Jobs de geração em segundo plano do Modo Assistente ----
+
+export type AssistantGenerationJobStatus = 'running' | 'completed' | 'failed';
+
+export interface AssistantGenerationJobResult {
+  status: DeliverableStatus;
+  statusLabel: string;
+  provider: string;
+  providerLabel: string;
+  model: string;
+  visionPagesUsed: number;
+  completeness: CompletenessCheckResult;
+  validationWarnings: string[];
+}
+
+export interface AssistantGenerationJobSummary {
+  jobId: string;
+  courseId: number;
+  assignmentId: number;
+  courseName: string;
+  assignmentName: string;
+  status: AssistantGenerationJobStatus;
+  stage: string;
+  error: string | null;
+  result: AssistantGenerationJobResult | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string | null;
+}
+
+const ASSISTANT_JOB_STALE_MS = 10 * 60_000;
+const activeAssistantJobs = new Map<string, string>();
+
+function assistantJobKey(cid: number, aid: number): string {
+  return `${cid}:${aid}`;
+}
+
+function serializeAssistantJob(doc: any): AssistantGenerationJobSummary {
+  return {
+    jobId: String(doc.job_id),
+    courseId: Number(doc.course_id),
+    assignmentId: Number(doc.assignment_id),
+    courseName: String(doc.course_name || ''),
+    assignmentName: String(doc.assignment_name || ''),
+    status: (doc.status as AssistantGenerationJobStatus) || 'running',
+    stage: String(doc.stage || ''),
+    error: typeof doc.error === 'string' ? doc.error : null,
+    result: doc.result ?? null,
+    startedAt: doc.started_at ? new Date(doc.started_at).toISOString() : null,
+    finishedAt: doc.finished_at ? new Date(doc.finished_at).toISOString() : null,
+    updatedAt: doc.updated_at ? new Date(doc.updated_at).toISOString() : null,
+  };
+}
+
+async function reconcileAssistantJob(db: Db, doc: any): Promise<any | null> {
+  if (!doc) return null;
+  if (doc.status !== 'running') return doc;
+
+  const key = assistantJobKey(Number(doc.course_id), Number(doc.assignment_id));
+  const inMemoryJobId = activeAssistantJobs.get(key);
+  const startedMs = doc.started_at ? new Date(doc.started_at).getTime() : 0;
+  const isStale = startedMs > 0 && Date.now() - startedMs > ASSISTANT_JOB_STALE_MS;
+
+  if (inMemoryJobId !== doc.job_id || isStale) {
+    const now = new Date();
+    const errorMsg =
+      'A geração em segundo plano foi interrompida antes de concluir. Você pode gerar novamente.';
+    await db.collection('puc_assistant_jobs').updateOne(
+      { job_id: doc.job_id, status: 'running' },
+      {
+        $set: {
+          status: 'failed',
+          stage: 'Interrompido',
+          error: errorMsg,
+          finished_at: now,
+          updated_at: now,
+        },
+      }
+    );
+    return {
+      ...doc,
+      status: 'failed',
+      stage: 'Interrompido',
+      error: errorMsg,
+      finished_at: now,
+      updated_at: now,
+    };
+  }
+
+  return doc;
+}
+
+async function getLatestAssistantJob(db: Db, cid: number, aid: number): Promise<any | null> {
+  const doc = await db
+    .collection('puc_assistant_jobs')
+    .findOne({ course_id: cid, assignment_id: aid }, { sort: { created_at: -1 } });
+  return reconcileAssistantJob(db, doc);
+}
+
+async function getActiveAssistantJobs(db: Db): Promise<any[]> {
+  const docs = await db
+    .collection('puc_assistant_jobs')
+    .find({ status: 'running' })
+    .sort({ started_at: -1 })
+    .limit(20)
+    .toArray();
+  const reconciled = await Promise.all(docs.map((d) => reconcileAssistantJob(db, d)));
+  return reconciled.filter((d): d is any => Boolean(d && d.status === 'running'));
+}
+
+interface RunAssistantGenerationParams {
+  db: Db;
+  jobId: string;
+  cid: number;
+  aid: number;
+  course: any;
+  assignment: any;
+  lessons: any;
+  tokenAuth: Awaited<ReturnType<typeof getCanvasToken>>;
+  existingDeliverable: any;
+  previousPartApproved: PreviousPartApprovedInput | null;
+  confirmedDivergence: boolean;
+  manualStatement: string;
+  preferredProvider: AiProviderId;
+  textSize: 'grande' | 'medio' | 'pequeno' | 'curto';
+  customInstructions: string;
+  requestedGroupMembers?: unknown;
+  requestedStudentName?: string;
+}
+
+async function updateAssistantJobStage(db: Db, jobId: string, stage: string): Promise<void> {
+  await db
+    .collection('puc_assistant_jobs')
+    .updateOne({ job_id: jobId }, { $set: { stage, updated_at: new Date() } })
+    .catch(() => undefined);
+}
+
+async function runAssistantGenerationJob(params: RunAssistantGenerationParams): Promise<void> {
+  const {
+    db,
+    jobId,
+    cid,
+    aid,
+    course,
+    assignment,
+    lessons,
+    tokenAuth,
+    existingDeliverable,
+    previousPartApproved,
+    confirmedDivergence,
+    manualStatement,
+    preferredProvider,
+    textSize,
+    customInstructions,
+    requestedGroupMembers,
+    requestedStudentName,
+  } = params;
+  const key = assistantJobKey(cid, aid);
+
+  try {
+    await updateAssistantJobStage(db, jobId, 'Coletando materiais do curso e anexos do enunciado...');
+
+    const [coursePages, courseFiles, otherAssignments] = await Promise.all([
+      db.collection('canvas_pages').find({ course_id: cid }).limit(40).toArray(),
+      db.collection('canvas_files').find({ course_id: cid }).limit(60).toArray(),
+      db
+        .collection('canvas_assignments')
+        .find({
+          course_id: cid,
+          canvas_id: { $ne: aid },
+          $or: [{ workflow_state: 'graded' }, { submitted_at: { $ne: null } }],
+        })
+        .sort({ submitted_at: -1, due_at: -1 })
+        .limit(5)
+        .toArray(),
+    ]);
+
+    const onUnauthorized = async () => {
+      await markCanvasToken401(db);
+    };
+
+    const { attachments: assignmentAttachments, visionPages } = await collectStatementAttachments(
+      assignment,
+      tokenAuth.token,
+      onUnauthorized,
+      { includeVision: true }
+    );
+
+    const understanding = buildUnderstandingSummary({
+      courseId: cid,
+      courseName: String(course?.name || assignment.course_name || `Curso ${cid}`),
+      assignment: assignment as unknown as AssignmentRecord,
+      attachments: assignmentAttachments,
+      manualStatement: manualStatement || null,
+      myProject: typeof course?.my_project === 'string' ? course.my_project : null,
+    });
+
+    if (!understanding.canProceed && visionPages.length === 0) {
+      throw new Error(
+        understanding.blockReason ||
+          'Anexo ilegível ou vazio. Cole o enunciado manualmente antes de gerar.'
+      );
+    }
+
+    if (understanding.titleDivergence.hasDivergence && !confirmedDivergence) {
+      throw new Error(
+        understanding.titleDivergence.reason ||
+          'Divergência detectada entre o título do trabalho e o anexo. Confirme para continuar.'
+      );
+    }
+
+    await updateAssistantJobStage(db, jobId, 'Analisando entregas anteriores e montando contexto...');
+
+    const previousSubmissions: PreviousSubmissionInput[] = [];
+    for (const prev of otherAssignments.slice(0, 3)) {
+      const prevAtts: ExtractedAttachmentText[] = [];
+      if (tokenAuth.token && Array.isArray(prev.attachments)) {
+        for (const att of prev.attachments.slice(0, 1)) {
+          if (typeof att?.id !== 'number') continue;
+          const extracted = await downloadAndExtractCanvasAttachment(
+            att.id,
+            String(att.display_name || 'anexo'),
+            String(att.content_type || 'application/octet-stream'),
+            tokenAuth.token,
+            onUnauthorized,
+            { includeVision: false }
+          );
+          if (extracted.attachment.status === 'ok') prevAtts.push(extracted.attachment);
+        }
+      }
+      previousSubmissions.push({
+        assignment_id: Number(prev.canvas_id),
+        name: String(prev.name || ''),
+        submitted_at: prev.submitted_at ?? prev.due_at ?? null,
+        score: typeof prev.score === 'number' ? prev.score : null,
+        points_possible: typeof prev.points_possible === 'number' ? prev.points_possible : null,
+        grade: prev.grade ?? null,
+        submitted_text: typeof prev.submission_body === 'string' ? prev.submission_body : null,
+        attachments_text: prevAtts,
+        comments: Array.isArray(prev.submission_comments) ? prev.submission_comments : [],
+        rubric_assessment: prev.rubric_assessment ?? null,
+        rubric: Array.isArray(prev.rubric) ? prev.rubric : [],
+      });
+    }
+
+    const groupMembers = understanding.isGroup
+      ? Array.isArray(requestedGroupMembers) && requestedGroupMembers.length > 0
+        ? cleanGroupMembers(requestedGroupMembers)
+        : Array.isArray(existingDeliverable?.group_members) && existingDeliverable.group_members.length > 0
+          ? existingDeliverable.group_members
+          : Array.isArray(course?.group_members)
+            ? course.group_members
+            : []
+      : [];
+
+    const studentName = String(
+      requestedStudentName || existingDeliverable?.student_name || tokenAuth.doc?.canvas_user_name || ''
+    ).trim();
+
+    const builtContext = buildDeliverableContext({
+      courseName: String(course?.name || assignment.course_name || ''),
+      assignment: assignment as unknown as AssignmentRecord,
+      assignmentAttachments,
+      manualStatement: manualStatement || null,
+      myProject: typeof course?.my_project === 'string' ? course.my_project : null,
+      coursePages: coursePages.map((p) => ({
+        title: String(p.title || ''),
+        body: typeof p.body === 'string' ? p.body : '',
+        html_url: p.html_url ?? null,
+      })),
+      courseFiles: courseFiles.map((f) => ({
+        display_name: String(f.display_name || f.filename || ''),
+        origin_path: String(f.origin_path || 'Raiz'),
+      })),
+      previousSubmissions,
+      previousPartApproved,
+      teacherLessons: (lessons as unknown as CourseLessonSummary) ?? null,
+      groupMembers,
+      studentName: studentName || null,
+      isHandwritten: understanding.isHandwritten,
+      isGroup: understanding.isGroup,
+      detectedQuestions: understanding.questions,
+      visionPagesUsed: visionPages.length,
+    });
+
+    await updateAssistantJobStage(db, jobId, 'Gerando entrega com IA...');
+
+    const generated = await generateDeliverable({
+      context: builtContext,
+      visionImages: visionPages,
+      preferredProvider,
+      customInstructions,
+      textSize,
+    });
+
+    await updateAssistantJobStage(db, jobId, 'Salvando rascunho...');
+
+    const finishedAt = new Date();
+    const latestDeliverable = await db
+      .collection('puc_deliverables')
+      .findOne({ course_id: cid, assignment_id: aid });
+    const prevVersions = Array.isArray(latestDeliverable?.versions)
+      ? latestDeliverable.versions
+      : Array.isArray(existingDeliverable?.versions)
+        ? existingDeliverable.versions
+        : [];
+    const versionNumber = prevVersions.length + 1;
+    const newVersion = {
+      version: versionNumber,
+      createdAt: finishedAt.toISOString(),
+      provider: generated.provider,
+      providerLabel: generated.providerLabel,
+      model: generated.model,
+      source: 'ai_generation',
+      markdown: generated.text,
+    };
+    const updatedVersions = [...prevVersions, newVersion].slice(-15);
+
+    // Novo ciclo: geração inicia como 'rascunho' (só vira 'entrega_gerada' após validar + commit no GitHub!)
+    const initialStatus: DeliverableStatus = 'rascunho';
+
+    await db.collection('puc_deliverables').updateOne(
+      { course_id: cid, assignment_id: aid },
+      {
+        $set: {
+          course_id: cid,
+          course_name: String(course?.name || assignment.course_name || ''),
+          assignment_id: aid,
+          assignment_name: String(assignment.name || ''),
+          status: initialStatus,
+          current_markdown: generated.text,
+          content_hash: sha256Text(generated.text),
+          is_handwritten: builtContext.isHandwritten,
+          is_group: builtContext.isGroup,
+          expected_question_numbers: builtContext.detectedQuestions.questionNumbers,
+          completeness: generated.completeness,
+          used_sources: builtContext.usedSources,
+          validation_warnings: generated.validation.warnings,
+          student_name: studentName,
+          group_members: groupMembers,
+          last_provider: generated.provider,
+          last_model: generated.model,
+          versions: updatedVersions,
+          updated_at: finishedAt,
+        },
+        $setOnInsert: {
+          created_at: finishedAt,
+        },
+      },
+      { upsert: true }
+    );
+
+    const jobResult: AssistantGenerationJobResult = {
+      status: initialStatus,
+      statusLabel: DELIVERABLE_STATUS_LABEL[initialStatus],
+      provider: generated.provider,
+      providerLabel: generated.providerLabel,
+      model: generated.model,
+      visionPagesUsed: generated.visionPagesUsed,
+      completeness: generated.completeness,
+      validationWarnings: generated.validation.warnings,
+    };
+
+    await db.collection('puc_assistant_jobs').updateOne(
+      { job_id: jobId },
+      {
+        $set: {
+          status: 'completed' as AssistantGenerationJobStatus,
+          stage: 'Entrega gerada com sucesso',
+          error: null,
+          result: jobResult,
+          finished_at: finishedAt,
+          updated_at: finishedAt,
+        },
+      }
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao gerar entrega.';
+    console.error(`[puc/assistant/generate] job ${jobId} (${cid}/${aid}) falhou:`, msg);
+    const failedAt = new Date();
+    await db
+      .collection('puc_assistant_jobs')
+      .updateOne(
+        { job_id: jobId },
+        {
+          $set: {
+            status: 'failed' as AssistantGenerationJobStatus,
+            stage: 'Falha na geração',
+            error: msg,
+            finished_at: failedAt,
+            updated_at: failedAt,
+          },
+        }
+      )
+      .catch(() => undefined);
+  } finally {
+    if (activeAssistantJobs.get(key) === jobId) {
+      activeAssistantJobs.delete(key);
+    }
+  }
 }
 
 export function createPucAssistantRouter(
@@ -837,7 +1241,7 @@ export function createPucAssistantRouter(
     try {
       const db = await getDb();
       const now = new Date();
-      const [awaitingDocs, generatedDocs] = await Promise.all([
+      const [awaitingDocs, generatedDocs, activeJobDocs] = await Promise.all([
         db
           .collection('puc_deliverables')
           .find(
@@ -877,6 +1281,7 @@ export function createPucAssistantRouter(
           .sort({ updated_at: -1 })
           .limit(50)
           .toArray(),
+        getActiveAssistantJobs(db),
       ]);
 
       let readyToSubmitItems: Array<{
@@ -924,6 +1329,7 @@ export function createPucAssistantRouter(
         awaitingReviewCount: awaitingDocs.length,
         readyToSubmitCount: readyToSubmitItems.length,
         readyToSubmitItems,
+        activeGenerations: activeJobDocs.map(serializeAssistantJob),
         items: awaitingDocs.map((d) => {
           const normSt = normalizeDeliverableStatus(d.status);
           return {
@@ -1202,13 +1608,14 @@ export function createPucAssistantRouter(
       }
 
       const db = await getDb();
-      const [assignment, course, deliverable, lessons, tokenDoc, githubStatus] = await Promise.all([
+      const [assignment, course, deliverable, lessons, tokenDoc, githubStatus, latestGenerationJob] = await Promise.all([
         db.collection('canvas_assignments').findOne({ course_id: cid, canvas_id: aid }),
         db.collection('canvas_courses').findOne({ canvas_id: cid }),
         db.collection('puc_deliverables').findOne({ course_id: cid, assignment_id: aid }),
         db.collection('puc_course_lessons').findOne({ course_id: cid }),
         db.collection('canvas_auth').findOne({ _id: 'puc' as any }),
         getGithubConfigStatus(db),
+        getLatestAssistantJob(db, cid, aid),
       ]);
 
       if (!assignment) {
@@ -1394,7 +1801,29 @@ export function createPucAssistantRouter(
             }
           : null,
         github: githubStatus,
+        generationJob: latestGenerationJob ? serializeAssistantJob(latestGenerationJob) : null,
         providers: listConfiguredProviders(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/puc/assistant/deliverables/:cid/:aid/generate-status -> status da geração em segundo plano
+  r.get('/deliverables/:cid/:aid/generate-status', async (req, res, next) => {
+    try {
+      const cid = parseNumericId(req.params.cid);
+      const aid = parseNumericId(req.params.aid);
+      if (!cid || !aid) {
+        res.status(400).json({ error: 'parametros_invalidos' });
+        return;
+      }
+
+      const db = await getDb();
+      const latestJob = await getLatestAssistantJob(db, cid, aid);
+      res.json({
+        ok: true,
+        job: latestJob ? serializeAssistantJob(latestJob) : null,
       });
     } catch (err) {
       next(err);
@@ -1465,7 +1894,7 @@ export function createPucAssistantRouter(
     }
   });
 
-  // POST /api/puc/assistant/deliverables/:cid/:aid/generate -> Etapa 2 (só roda após confirmar "O que entendi")
+  // POST /api/puc/assistant/deliverables/:cid/:aid/generate -> Etapa 2 (inicia geração em segundo plano após confirmar "O que entendi")
   r.post('/deliverables/:cid/:aid/generate', async (req, res, next) => {
     try {
       const cid = parseNumericId(req.params.cid);
@@ -1482,13 +1911,34 @@ export function createPucAssistantRouter(
         return;
       }
 
+      const db = await getDb();
+
+      // Se já houver uma geração em andamento para este trabalho, retorna o job ativo sem duplicar
+      const latestJob = await getLatestAssistantJob(db, cid, aid);
+      if (latestJob && latestJob.status === 'running') {
+        res.status(202).json({
+          ok: true,
+          background: true,
+          alreadyRunning: true,
+          job: serializeAssistantJob(latestJob),
+        });
+        return;
+      }
+
+      if (listConfiguredProviders().length === 0) {
+        res.status(503).json({
+          error:
+            'Nenhum provedor de IA configurado (GEMINI_API_KEY, GROQ_API_KEY ou OPENROUTER_API_KEY).',
+        });
+        return;
+      }
+
       const rateKey = req.user?.email || req.ip || 'api-token';
       if (!checkAiGenRateLimit(rateKey)) {
         res.status(429).json({ error: 'Limite de gerações atingido. Aguarde alguns minutos e tente novamente.' });
         return;
       }
 
-      const db = await getDb();
       const [course, assignment, lessons, tokenAuth, existingDeliverable] = await Promise.all([
         db.collection('canvas_courses').findOne({ canvas_id: cid }),
         db.collection('canvas_assignments').findOne({ course_id: cid, canvas_id: aid }),
@@ -1547,140 +1997,8 @@ export function createPucAssistantRouter(
         }
       }
 
-      // Buscar materiais relevantes do curso + entregas anteriores (apenas referência de projeto/continuidade)
-      const [coursePages, courseFiles, otherAssignments] = await Promise.all([
-        db.collection('canvas_pages').find({ course_id: cid }).limit(40).toArray(),
-        db.collection('canvas_files').find({ course_id: cid }).limit(60).toArray(),
-        db
-          .collection('canvas_assignments')
-          .find({
-            course_id: cid,
-            canvas_id: { $ne: aid },
-            $or: [{ workflow_state: 'graded' }, { submitted_at: { $ne: null } }],
-          })
-          .sort({ submitted_at: -1, due_at: -1 })
-          .limit(5)
-          .toArray(),
-      ]);
-
-      const onUnauthorized = async () => {
-        await markCanvasToken401(db);
-      };
-
-      // Ler anexos DO ENUNCIADO do trabalho atual (+ renderizar páginas para visão Gemini quando necessário)
-      const { attachments: assignmentAttachments, visionPages } = await collectStatementAttachments(
-        assignment,
-        tokenAuth.token,
-        onUnauthorized,
-        { includeVision: true }
-      );
-
       const manualStatement =
         typeof req.body?.manualStatement === 'string' ? req.body.manualStatement.trim() : '';
-
-      // Revalidar entendimento no backend (nunca gerar se anexo ilegível sem enunciado manual)
-      const understanding = buildUnderstandingSummary({
-        courseId: cid,
-        courseName: String(course?.name || assignment.course_name || `Curso ${cid}`),
-        assignment: assignment as unknown as AssignmentRecord,
-        attachments: assignmentAttachments,
-        manualStatement: manualStatement || null,
-        myProject: typeof course?.my_project === 'string' ? course.my_project : null,
-      });
-
-      if (!understanding.canProceed && visionPages.length === 0) {
-        res.status(400).json({
-          error:
-            understanding.blockReason ||
-            'Anexo ilegível ou vazio. Cole o enunciado manualmente antes de gerar.',
-          understanding,
-        });
-        return;
-      }
-
-      if (understanding.titleDivergence.hasDivergence && req.body?.confirmedDivergence !== true) {
-        res.status(400).json({
-          error:
-            understanding.titleDivergence.reason ||
-            'Divergência detectada entre o título do trabalho e o anexo. Confirme para continuar.',
-          understanding,
-        });
-        return;
-      }
-
-      // Montar entregas anteriores do usuário (com data, SOMENTE referência de continuidade/projeto)
-      const previousSubmissions: PreviousSubmissionInput[] = [];
-      for (const prev of otherAssignments.slice(0, 3)) {
-        const prevAtts: ExtractedAttachmentText[] = [];
-        if (tokenAuth.token && Array.isArray(prev.attachments)) {
-          for (const att of prev.attachments.slice(0, 1)) {
-            if (typeof att?.id !== 'number') continue;
-            const extracted = await downloadAndExtractCanvasAttachment(
-              att.id,
-              String(att.display_name || 'anexo'),
-              String(att.content_type || 'application/octet-stream'),
-              tokenAuth.token,
-              onUnauthorized,
-              { includeVision: false }
-            );
-            if (extracted.attachment.status === 'ok') prevAtts.push(extracted.attachment);
-          }
-        }
-        previousSubmissions.push({
-          assignment_id: Number(prev.canvas_id),
-          name: String(prev.name || ''),
-          submitted_at: prev.submitted_at ?? prev.due_at ?? null,
-          score: typeof prev.score === 'number' ? prev.score : null,
-          points_possible: typeof prev.points_possible === 'number' ? prev.points_possible : null,
-          grade: prev.grade ?? null,
-          submitted_text: typeof prev.submission_body === 'string' ? prev.submission_body : null,
-          attachments_text: prevAtts,
-          comments: Array.isArray(prev.submission_comments) ? prev.submission_comments : [],
-          rubric_assessment: prev.rubric_assessment ?? null,
-          rubric: Array.isArray(prev.rubric) ? prev.rubric : [],
-        });
-      }
-
-      const groupMembers = understanding.isGroup
-        ? Array.isArray(req.body?.groupMembers) && req.body.groupMembers.length > 0
-          ? cleanGroupMembers(req.body.groupMembers)
-          : Array.isArray(existingDeliverable?.group_members) && existingDeliverable.group_members.length > 0
-            ? existingDeliverable.group_members
-            : Array.isArray(course?.group_members)
-              ? course.group_members
-              : []
-        : [];
-
-      const studentName = String(
-        req.body?.studentName || existingDeliverable?.student_name || tokenAuth.doc?.canvas_user_name || ''
-      ).trim();
-
-      const builtContext = buildDeliverableContext({
-        courseName: String(course?.name || assignment.course_name || ''),
-        assignment: assignment as unknown as AssignmentRecord,
-        assignmentAttachments,
-        manualStatement: manualStatement || null,
-        myProject: typeof course?.my_project === 'string' ? course.my_project : null,
-        coursePages: coursePages.map((p) => ({
-          title: String(p.title || ''),
-          body: typeof p.body === 'string' ? p.body : '',
-          html_url: p.html_url ?? null,
-        })),
-        courseFiles: courseFiles.map((f) => ({
-          display_name: String(f.display_name || f.filename || ''),
-          origin_path: String(f.origin_path || 'Raiz'),
-        })),
-        previousSubmissions,
-        previousPartApproved,
-        teacherLessons: (lessons as unknown as CourseLessonSummary) ?? null,
-        groupMembers,
-        studentName: studentName || null,
-        isHandwritten: understanding.isHandwritten,
-        isGroup: understanding.isGroup,
-        detectedQuestions: understanding.questions,
-        visionPagesUsed: visionPages.length,
-      });
-
       const preferredProvider = parseProvider(req.body?.provider);
       const rawTextSize = req.body?.textSize;
       const textSize: 'grande' | 'medio' | 'pequeno' | 'curto' =
@@ -1690,87 +2008,77 @@ export function createPucAssistantRouter(
       const customInstructions =
         typeof req.body?.instructions === 'string' ? req.body.instructions.trim().slice(0, 1500) : '';
 
-      const generated = await generateDeliverable({
-        context: builtContext,
-        visionImages: visionPages,
+      const key = assistantJobKey(cid, aid);
+      const existingInMemory = activeAssistantJobs.get(key);
+      if (existingInMemory) {
+        const currentDoc = await db.collection('puc_assistant_jobs').findOne({ job_id: existingInMemory });
+        if (currentDoc) {
+          res.status(202).json({
+            ok: true,
+            background: true,
+            alreadyRunning: true,
+            job: serializeAssistantJob(currentDoc),
+          });
+          return;
+        }
+      }
+
+      const jobId = crypto.randomUUID();
+      const jobDoc = {
+        job_id: jobId,
+        course_id: cid,
+        assignment_id: aid,
+        course_name: String(course?.name || assignment.course_name || `Curso ${cid}`),
+        assignment_name: String(assignment.name || `Trabalho ${aid}`),
+        status: 'running' as AssistantGenerationJobStatus,
+        stage: 'Iniciando geração em segundo plano...',
+        error: null,
+        result: null,
+        started_at: now,
+        finished_at: null,
+        updated_at: now,
+        created_at: now,
+      };
+
+      activeAssistantJobs.set(key, jobId);
+      try {
+        await db.collection('puc_assistant_jobs').insertOne(jobDoc);
+      } catch (insertErr) {
+        if (activeAssistantJobs.get(key) === jobId) {
+          activeAssistantJobs.delete(key);
+        }
+        throw insertErr;
+      }
+
+      // Dispara geração desacoplada da requisição HTTP para continuar mesmo se o usuário sair da tela
+      void runAssistantGenerationJob({
+        db,
+        jobId,
+        cid,
+        aid,
+        course,
+        assignment,
+        lessons,
+        tokenAuth,
+        existingDeliverable,
+        previousPartApproved,
+        confirmedDivergence: req.body?.confirmedDivergence === true,
+        manualStatement,
         preferredProvider,
-        customInstructions,
         textSize,
+        customInstructions,
+        requestedGroupMembers: req.body?.groupMembers,
+        requestedStudentName: typeof req.body?.studentName === 'string' ? req.body.studentName : undefined,
       });
 
-      const prevVersions = Array.isArray(existingDeliverable?.versions) ? existingDeliverable.versions : [];
-      const versionNumber = prevVersions.length + 1;
-      const newVersion = {
-        version: versionNumber,
-        createdAt: now.toISOString(),
-        provider: generated.provider,
-        providerLabel: generated.providerLabel,
-        model: generated.model,
-        source: 'ai_generation',
-        markdown: generated.text,
-      };
-      const updatedVersions = [...prevVersions, newVersion].slice(-15);
-
-      // Novo ciclo: geração inicia como 'rascunho' (só vira 'entrega_gerada' após validar + commit no GitHub!)
-      const initialStatus: DeliverableStatus = 'rascunho';
-
-      await db.collection('puc_deliverables').updateOne(
-        { course_id: cid, assignment_id: aid },
-        {
-          $set: {
-            course_id: cid,
-            course_name: String(course?.name || assignment.course_name || ''),
-            assignment_id: aid,
-            assignment_name: String(assignment.name || ''),
-            status: initialStatus,
-            current_markdown: generated.text,
-            content_hash: sha256Text(generated.text),
-            is_handwritten: builtContext.isHandwritten,
-            is_group: builtContext.isGroup,
-            expected_question_numbers: builtContext.detectedQuestions.questionNumbers,
-            completeness: generated.completeness,
-            used_sources: builtContext.usedSources,
-            validation_warnings: generated.validation.warnings,
-            student_name: studentName,
-            group_members: groupMembers,
-            last_provider: generated.provider,
-            last_model: generated.model,
-            versions: updatedVersions,
-            updated_at: now,
-          },
-          $setOnInsert: {
-            created_at: now,
-          },
-        },
-        { upsert: true }
-      );
-
-      const exportGate = canExportDeliverable(initialStatus, generated.text, generated.completeness);
-      const publishGate = canPublishDeliverable(initialStatus, generated.text, generated.completeness);
-      const codeFiles = extractCodeFilesFromMarkdown(generated.text);
-
-      res.json({
+      res.status(202).json({
         ok: true,
-        status: initialStatus,
-        statusLabel: DELIVERABLE_STATUS_LABEL[initialStatus],
-        currentMarkdown: generated.text,
-        isHandwritten: builtContext.isHandwritten,
-        isGroup: builtContext.isGroup,
-        completeness: generated.completeness,
-        usedSources: builtContext.usedSources,
-        validationWarnings: generated.validation.warnings,
-        visionPagesUsed: generated.visionPagesUsed,
-        provider: generated.provider,
-        providerLabel: generated.providerLabel,
-        model: generated.model,
-        versions: updatedVersions,
-        hasCodeFiles: codeFiles.length > 0,
-        codeFilesCount: codeFiles.length,
-        exportGate,
-        publishGate,
+        background: true,
+        alreadyRunning: false,
+        job: serializeAssistantJob(jobDoc),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao gerar entrega.';
+      const msg = err instanceof Error ? err.message : 'Erro ao iniciar geração da entrega.';
       if (msg.includes('Nenhum provedor de IA configurado')) {
         res.status(503).json({ error: msg });
         return;

@@ -118,6 +118,9 @@ export function getDb(): Promise<Db> {
       await d.collection('puc_deliverables').createIndex({ course_id: 1, assignment_id: 1 }, { unique: true });
       await d.collection('puc_deliverables').createIndex({ status: 1, updated_at: -1 });
       await d.collection('puc_course_lessons').createIndex({ course_id: 1 }, { unique: true });
+      await d.collection('puc_assistant_jobs').createIndex({ job_id: 1 }, { unique: true });
+      await d.collection('puc_assistant_jobs').createIndex({ course_id: 1, assignment_id: 1, created_at: -1 });
+      await d.collection('puc_assistant_jobs').createIndex({ status: 1, updated_at: -1 });
 
       // Agente de Automação PUC (jobs assíncronos + decisões)
       await d.collection('puc_jobs').createIndex({ job_id: 1 }, { unique: true });
