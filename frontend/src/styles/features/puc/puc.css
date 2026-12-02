@@ -395,48 +395,26 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(134, 215, 192, 0.28), 0 8px 22px rgba(0, 0, 0, 0.35);
   background: rgba(134, 215, 192, 0.08);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.puc-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  min-height: 26px;
   cursor: grab;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.puc-course-card.is-reordering:active {
+.puc-drag-handle:active {
   cursor: grabbing;
-}
-
-.puc-reorder-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed rgba(134, 215, 192, 0.35);
-  font-size: 0.74rem;
+  border-color: var(--accent);
   color: var(--accent);
-}
-
-.puc-reorder-btns {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.puc-reorder-btns button {
-  padding: 2px 8px;
-  min-height: 26px;
-  border-radius: 7px;
-  border: 1px solid rgba(134, 215, 192, 0.4);
-  background: var(--panel);
-  color: var(--paper);
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.puc-reorder-btns button:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 .puc-course-select {

@@ -764,50 +764,21 @@ export default function PagePUC() {
   const [editingInlineSigla, setEditingInlineSigla] = useState(false);
   const [inlineSiglaDraft, setInlineSiglaDraft] = useState('');
   const [savingInlineSigla, setSavingInlineSigla] = useState(false);
-  const [reorderingCourseId, setReorderingCourseId] = useState<number | null>(null);
-  const reorderHoldTimerRef = useRef<number | null>(null);
-  const reorderPointerStartRef = useRef<{ x: number; y: number; courseId: number } | null>(null);
-  const reorderDraggingRef = useRef(false);
-  const suppressCourseClickRef = useRef(false);
-
-  const clearReorderHoldTimer = () => {
-    if (reorderHoldTimerRef.current !== null) {
-      window.clearTimeout(reorderHoldTimerRef.current);
-      reorderHoldTimerRef.current = null;
-    }
-  };
+  const [draggingCourseId, setDraggingCourseId] = useState<number | null>(null);
+  const latestCoursesRef = useRef<PucCourse[]>([]);
+  const orderChangedDuringDragRef = useRef(false);
 
   useEffect(() => {
-    return () => clearReorderHoldTimer();
-  }, []);
+    latestCoursesRef.current = courses;
+  }, [courses]);
 
   const persistCoursesOrder = (nextCourses: PucCourse[]) => {
     const orderedIds = nextCourses.map((c) => c.id);
+    if (orderedIds.length === 0) return;
     void api('/puc/courses/order', {
       method: 'PUT',
       body: JSON.stringify({ orderedIds }),
     }).catch(() => undefined);
-  };
-
-  const moveCourseByDelta = (courseId: number, delta: -1 | 1) => {
-    setCourses((prev) => {
-      const target = prev.find((c) => c.id === courseId);
-      if (!target) return prev;
-      const sameTermIndices = prev
-        .map((c, i) => ({ c, i }))
-        .filter(({ c }) => (c.termName || 'Sem semestre') === (target.termName || 'Sem semestre') && (showHidden || !c.hidden));
-      const posInTerm = sameTermIndices.findIndex(({ c }) => c.id === courseId);
-      const nextPosInTerm = posInTerm + delta;
-      if (posInTerm < 0 || nextPosInTerm < 0 || nextPosInTerm >= sameTermIndices.length) return prev;
-      const fromIdx = sameTermIndices[posInTerm].i;
-      const toIdx = sameTermIndices[nextPosInTerm].i;
-      const next = [...prev];
-      const [moved] = next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, moved);
-      const withOrder = next.map((c, idx) => ({ ...c, sortOrder: idx }));
-      persistCoursesOrder(withOrder);
-      return withOrder;
-    });
   };
 
   const swapCourseToTarget = (draggedId: number, targetId: number) => {
@@ -821,27 +792,11 @@ export default function PagePUC() {
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
       const withOrder = next.map((c, idx) => ({ ...c, sortOrder: idx }));
-      persistCoursesOrder(withOrder);
+      latestCoursesRef.current = withOrder;
+      orderChangedDuringDragRef.current = true;
       return withOrder;
     });
   };
-
-  useEffect(() => {
-    if (reorderingCourseId === null) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Enter') {
-        setReorderingCourseId(null);
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        moveCourseByDelta(reorderingCourseId, -1);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        moveCourseByDelta(reorderingCourseId, 1);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [reorderingCourseId, showHidden]);
   const aiTurnsUsed = chatHistory.filter((t) => !t.error).length;
   const aiLimitReached = aiTurnsUsed >= MAX_AI_TURNS;
 
@@ -2063,82 +2018,24 @@ export default function PagePUC() {
                 <section key={termName} className="puc-term-group">
                   <h2 className="puc-term-title">{termName}</h2>
                   <ul className="puc-course-list">
-                    {termCourses.map((course, idxInTerm) => {
+                    {termCourses.map((course) => {
                       const active = course.id === selectedCourseId;
-                      const isReordering = reorderingCourseId === course.id;
+                      const isDragging = draggingCourseId === course.id;
                       const allAliases =
                         course.aliases && course.aliases.length > 0
                           ? course.aliases
                           : course.autoAliases || [];
-                      const isEditingAlias = editingAliasCourseId === course.id;
                       return (
                         <li
                           key={course.id}
                           data-course-id={course.id}
-                          className={`puc-course-card${active ? ' is-selected' : ''}${course.hidden ? ' is-hidden' : ''}${isReordering ? ' is-reordering' : ''}`}
-                          onPointerDown={(e) => {
-                            if (e.button !== 0) return;
-                            const el = e.target as Element | null;
-                            if (el?.closest('.puc-reorder-btns, .puc-course-actions, input')) return;
-                            if (isReordering) {
-                              reorderDraggingRef.current = true;
-                              e.currentTarget.setPointerCapture?.(e.pointerId);
-                              return;
-                            }
-                            clearReorderHoldTimer();
-                            reorderPointerStartRef.current = { x: e.clientX, y: e.clientY, courseId: course.id };
-                            reorderHoldTimerRef.current = window.setTimeout(() => {
-                              reorderHoldTimerRef.current = null;
-                              suppressCourseClickRef.current = true;
-                              reorderDraggingRef.current = true;
-                              setReorderingCourseId(course.id);
-                              try {
-                                navigator.vibrate?.(35);
-                              } catch {
-                                // ignora se não suportado
-                              }
-                            }, 2000);
-                          }}
-                          onPointerMove={(e) => {
-                            if (reorderPointerStartRef.current && reorderHoldTimerRef.current !== null) {
-                              const dx = Math.abs(e.clientX - reorderPointerStartRef.current.x);
-                              const dy = Math.abs(e.clientY - reorderPointerStartRef.current.y);
-                              if (dx > 10 || dy > 10) {
-                                clearReorderHoldTimer();
-                              }
-                            }
-                            if (reorderDraggingRef.current && reorderingCourseId === course.id) {
-                              const under = document.elementFromPoint(e.clientX, e.clientY);
-                              const card = under?.closest('li[data-course-id]') as HTMLElement | null;
-                              const targetId = card ? Number(card.dataset.courseId) : NaN;
-                              if (Number.isSafeInteger(targetId) && targetId > 0 && targetId !== course.id) {
-                                swapCourseToTarget(course.id, targetId);
-                              }
-                            }
-                          }}
-                          onPointerUp={() => {
-                            clearReorderHoldTimer();
-                            reorderPointerStartRef.current = null;
-                            reorderDraggingRef.current = false;
-                          }}
-                          onPointerCancel={() => {
-                            clearReorderHoldTimer();
-                            reorderPointerStartRef.current = null;
-                            reorderDraggingRef.current = false;
-                          }}
+                          className={`puc-course-card${active ? ' is-selected' : ''}${course.hidden ? ' is-hidden' : ''}${isDragging ? ' is-reordering' : ''}`}
                         >
                           <div className="puc-course-card-top">
                             <button
                               type="button"
                               className="puc-course-select"
                               onClick={() => {
-                                if (suppressCourseClickRef.current) {
-                                  suppressCourseClickRef.current = false;
-                                  return;
-                                }
-                                if (reorderingCourseId !== null && reorderingCourseId !== course.id) {
-                                  setReorderingCourseId(null);
-                                }
                                 setSelectedCourseId(course.id);
                                 setOpenPage(null);
                               }}
@@ -2153,77 +2050,68 @@ export default function PagePUC() {
                               <button
                                 type="button"
                                 className="puc-hide-btn"
-                                title="Editar apelidos para a IA (ex.: IHC, PM)"
-                                onClick={() => {
-                                  if (isEditingAlias) {
-                                    setEditingAliasCourseId(null);
-                                  } else {
-                                    setEditingAliasCourseId(course.id);
-                                    setAliasInput((course.aliases || []).join(', '));
-                                  }
-                                }}
-                              >
-                                Sigla
-                              </button>
-                              <button
-                                type="button"
-                                className="puc-hide-btn"
                                 title={course.hidden ? 'Mostrar curso no sync' : 'Ocultar curso'}
                                 disabled={togglingCourseId === course.id}
                                 onClick={() => void handleToggleHidden(course)}
                               >
                                 {course.hidden ? 'Mostrar' : 'Ocultar'}
                               </button>
-                            </div>
-                          </div>
-                          {isEditingAlias && (
-                            <div className="puc-alias-editor">
-                              <input
-                                type="text"
-                                placeholder="Ex.: IHC, Interação"
-                                value={aliasInput}
-                                onChange={(e) => setAliasInput(e.target.value)}
-                              />
                               <button
                                 type="button"
-                                className="btn"
-                                disabled={savingAlias}
-                                onClick={() => void handleSaveAliases(course.id)}
+                                className="puc-hide-btn puc-drag-handle"
+                                title="Segure e arraste para reordenar"
+                                aria-label={`Arrastar para reordenar ${course.name}`}
+                                onPointerDown={(e) => {
+                                  if (e.button !== 0) return;
+                                  e.stopPropagation();
+                                  e.currentTarget.setPointerCapture(e.pointerId);
+                                  orderChangedDuringDragRef.current = false;
+                                  setDraggingCourseId(course.id);
+                                }}
+                                onPointerMove={(e) => {
+                                  if (draggingCourseId !== course.id) return;
+                                  e.stopPropagation();
+                                  const under = document.elementFromPoint(e.clientX, e.clientY);
+                                  const card = under?.closest('li[data-course-id]') as HTMLElement | null;
+                                  const targetId = card ? Number(card.dataset.courseId) : NaN;
+                                  if (Number.isSafeInteger(targetId) && targetId > 0 && targetId !== course.id) {
+                                    swapCourseToTarget(course.id, targetId);
+                                  }
+                                }}
+                                onPointerUp={(e) => {
+                                  if (draggingCourseId !== course.id) return;
+                                  e.stopPropagation();
+                                  setDraggingCourseId(null);
+                                  if (orderChangedDuringDragRef.current) {
+                                    orderChangedDuringDragRef.current = false;
+                                    persistCoursesOrder(latestCoursesRef.current);
+                                  }
+                                }}
+                                onPointerCancel={() => {
+                                  setDraggingCourseId(null);
+                                  if (orderChangedDuringDragRef.current) {
+                                    orderChangedDuringDragRef.current = false;
+                                    persistCoursesOrder(latestCoursesRef.current);
+                                  }
+                                }}
                               >
-                                OK
+                                <svg
+                                  aria-hidden="true"
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 16 16"
+                                  fill="currentColor"
+                                >
+                                  <circle cx="5.5" cy="3.5" r="1.3" />
+                                  <circle cx="10.5" cy="3.5" r="1.3" />
+                                  <circle cx="5.5" cy="8" r="1.3" />
+                                  <circle cx="10.5" cy="8" r="1.3" />
+                                  <circle cx="5.5" cy="12.5" r="1.3" />
+                                  <circle cx="10.5" cy="12.5" r="1.3" />
+                                </svg>
                               </button>
                             </div>
-                          )}
-                          {isReordering && (
-                            <div className="puc-reorder-bar">
-                              <span>Arraste ou mova</span>
-                              <div className="puc-reorder-btns">
-                                <button
-                                  type="button"
-                                  aria-label="Mover curso para cima"
-                                  disabled={idxInTerm === 0}
-                                  onClick={() => moveCourseByDelta(course.id, -1)}
-                                >
-                                  ↑
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Mover curso para baixo"
-                                  disabled={idxInTerm === termCourses.length - 1}
-                                  onClick={() => moveCourseByDelta(course.id, 1)}
-                                >
-                                  ↓
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Concluir reordenação"
-                                  onClick={() => setReorderingCourseId(null)}
-                                >
-                                  ✓
-                                </button>
-                              </div>
-                            </div>
-                          )}
+                          </div>
                         </li>
                       );
                     })}
