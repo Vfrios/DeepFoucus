@@ -9,6 +9,7 @@ import {
   formatSaoPauloDateTime,
   isDueTodaySaoPaulo,
   isDueWithinDaysSaoPaulo,
+  renderMarkdownToHtml,
   sanitizeCanvasHtml,
   statusBadgeInfo,
 } from '../lib/canvasHtml';
@@ -484,6 +485,15 @@ export default function PagePUC() {
     url: string | null;
     loading: boolean;
     error: string;
+  } | null>(null);
+  const [solutionPreview, setSolutionPreview] = useState<{
+    courseId: number;
+    assignmentId: number;
+    title: string;
+    markdown: string;
+    loading: boolean;
+    error: string;
+    copied: boolean;
   } | null>(null);
 
   // Envio manual de anexos ao Canvas (somente dono)
@@ -1038,6 +1048,55 @@ export default function PagePUC() {
         url: null,
         loading: false,
         error: extractApiError(err, 'Não foi possível carregar a pré-visualização do PDF.'),
+      });
+    }
+  };
+
+  const openSolutionMarkdownPreview = async (ex: PucModuleExercise) => {
+    setSolutionPreview({
+      courseId: ex.courseId,
+      assignmentId: ex.id,
+      title: ex.title,
+      markdown: '',
+      loading: true,
+      error: '',
+      copied: false,
+    });
+    try {
+      const res = await api<{ deliverable?: { currentMarkdown?: string } | null }>(
+        `/puc/assistant/deliverables/${ex.courseId}/${ex.id}`
+      );
+      const md = res.deliverable?.currentMarkdown || '';
+      if (!md.trim()) {
+        setSolutionPreview({
+          courseId: ex.courseId,
+          assignmentId: ex.id,
+          title: ex.title,
+          markdown: '',
+          loading: false,
+          error: 'Nenhuma solução em Markdown encontrada ainda para este exercício.',
+          copied: false,
+        });
+        return;
+      }
+      setSolutionPreview({
+        courseId: ex.courseId,
+        assignmentId: ex.id,
+        title: ex.title,
+        markdown: md,
+        loading: false,
+        error: '',
+        copied: false,
+      });
+    } catch (err) {
+      setSolutionPreview({
+        courseId: ex.courseId,
+        assignmentId: ex.id,
+        title: ex.title,
+        markdown: '',
+        loading: false,
+        error: extractApiError(err, 'Não foi possível carregar a solução em Markdown.'),
+        copied: false,
       });
     }
   };
@@ -2512,9 +2571,11 @@ export default function PagePUC() {
                                   ex.deliverableStatus === 'entrega_gerada' ||
                                   ex.deliverableStatus === 'validada' ||
                                   ex.deliverableStatus === 'enviado_a_verificar';
-                                const pdfPath = hasGeneratedPdf
+                                const hasSolution = Boolean(ex.deliverableStatus);
+                                const exercisePdfPath = `/api/puc/files/${ex.fileId}/download`;
+                                const downloadPdfPath = hasGeneratedPdf
                                   ? `/api/puc/assistant/deliverables/${ex.courseId}/${ex.id}/export.pdf`
-                                  : `/api/puc/files/${ex.fileId}/download`;
+                                  : exercisePdfPath;
                                 return (
                                   <li key={ex.id} className="puc-list-item puc-exercise-row">
                                     <div className="puc-item-head">
@@ -2553,10 +2614,21 @@ export default function PagePUC() {
                                         <button
                                           type="button"
                                           className="btn ghost"
-                                          onClick={() => void openInlinePdfPreview(pdfPath, ex.title)}
+                                          title="Visualizar PDF do exercício"
+                                          onClick={() => void openInlinePdfPreview(exercisePdfPath, ex.title)}
                                         >
                                           Visualizar
                                         </button>
+                                        {hasSolution && (
+                                          <button
+                                            type="button"
+                                            className="btn ghost"
+                                            title="Abrir solução formatada em Markdown (.md)"
+                                            onClick={() => void openSolutionMarkdownPreview(ex)}
+                                          >
+                                            Ver solução (.md)
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           className="btn ghost"
@@ -2566,7 +2638,7 @@ export default function PagePUC() {
                                               ? 'Baixar PDF da resolução gerada'
                                               : 'Baixar PDF do enunciado'
                                           }
-                                          onClick={() => void triggerDownload(pdfPath, `ex-pdf-${ex.id}`)}
+                                          onClick={() => void triggerDownload(downloadPdfPath, `ex-pdf-${ex.id}`)}
                                         >
                                           {downloadingKey === `ex-pdf-${ex.id}` ? 'Baixando...' : 'Baixar PDF'}
                                         </button>
@@ -3373,6 +3445,97 @@ export default function PagePUC() {
                     className="puc-file-preview-iframe"
                   />
                 ) : null}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* ---- Modal de pré-visualização da solução em Markdown (.md formatado) ---- */}
+      {solutionPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="puc-preview-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Solução em Markdown: ${solutionPreview.title}`}
+            onClick={() => setSolutionPreview(null)}
+          >
+            <div className="puc-preview-dialog" onClick={(e) => e.stopPropagation()}>
+              <div className="puc-modal-header">
+                <div>
+                  <span className="puc-muted">Solução formatada (.md)</span>
+                  <h3>{solutionPreview.title}</h3>
+                </div>
+                <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  {solutionPreview.markdown && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(solutionPreview.markdown).then(() => {
+                              setSolutionPreview((prev) => (prev ? { ...prev, copied: true } : prev));
+                              window.setTimeout(() => {
+                                setSolutionPreview((prev) => (prev ? { ...prev, copied: false } : prev));
+                              }, 2000);
+                            });
+                          }
+                        }}
+                      >
+                        {solutionPreview.copied ? 'Copiado!' : 'Copiar .md'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        disabled={downloadingKey !== null}
+                        onClick={() =>
+                          void triggerDownload(
+                            `/api/puc/assistant/deliverables/${solutionPreview.courseId}/${solutionPreview.assignmentId}/export.md`,
+                            `ex-md-${solutionPreview.assignmentId}`
+                          )
+                        }
+                      >
+                        Baixar .md
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => {
+                      const target = {
+                        courseId: solutionPreview.courseId,
+                        assignmentId: solutionPreview.assignmentId,
+                      };
+                      setSolutionPreview(null);
+                      setAssistantTarget(target);
+                    }}
+                  >
+                    Abrir no Assistente
+                  </button>
+                  <button type="button" className="btn" onClick={() => setSolutionPreview(null)}>
+                    Fechar
+                  </button>
+                </div>
+              </div>
+              <div className="puc-preview-body" style={{ overflowY: 'auto', padding: '16px 20px' }}>
+                {solutionPreview.loading ? (
+                  <div className="puc-state">Carregando solução...</div>
+                ) : solutionPreview.error ? (
+                  <div className="puc-feedback is-error" role="alert">
+                    {solutionPreview.error}
+                  </div>
+                ) : (
+                  <div
+                    className="puc-markdown-preview puc-rich-html"
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdownToHtml(solutionPreview.markdown),
+                    }}
+                  />
+                )}
               </div>
             </div>
           </div>,
