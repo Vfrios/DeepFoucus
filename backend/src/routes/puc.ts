@@ -417,6 +417,19 @@ r.get('/courses', async (_req, res, next) => {
       .sort({ term_start_at: -1, term_name: -1, name: 1 })
       .toArray();
 
+    courses.sort((a, b) => {
+      const aTime = a.term_start_at ? new Date(a.term_start_at).getTime() : 0;
+      const bTime = b.term_start_at ? new Date(b.term_start_at).getTime() : 0;
+      if (bTime !== aTime) return bTime - aTime;
+      const aTerm = String(a.term_name || '');
+      const bTerm = String(b.term_name || '');
+      if (bTerm !== aTerm) return bTerm.localeCompare(aTerm);
+      const aOrder = typeof a.sort_order === 'number' ? a.sort_order : Number.MAX_SAFE_INTEGER;
+      const bOrder = typeof b.sort_order === 'number' ? b.sort_order : Number.MAX_SAFE_INTEGER;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
     res.json(
       courses.map((c) => ({
         id: Number(c.canvas_id),
@@ -425,6 +438,7 @@ r.get('/courses', async (_req, res, next) => {
         termId: c.term_id ?? null,
         termName: String(c.term_name || 'Sem semestre'),
         termStartAt: c.term_start_at ?? null,
+        sortOrder: typeof c.sort_order === 'number' ? c.sort_order : null,
         hidden: Boolean(c.hidden),
         aiAllowed: c.ai_allowed !== false,
         myProject: typeof c.my_project === 'string' ? c.my_project : '',
@@ -438,6 +452,40 @@ r.get('/courses', async (_req, res, next) => {
         lastSyncedAt: c.last_synced_at ?? null,
       }))
     );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/puc/courses/order -> salva a ordem personalizada dos cursos
+r.put('/courses/order', async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
+    const orderedIds = Array.from(
+      new Set(
+        rawIds
+          .map((v: unknown) => Number(v))
+          .filter((n: number) => Number.isSafeInteger(n) && n > 0)
+      )
+    ).slice(0, 100) as number[];
+
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds_invalido' });
+      return;
+    }
+
+    const db = await getDb();
+    await db.collection('canvas_courses').bulkWrite(
+      orderedIds.map((cid, index) => ({
+        updateOne: {
+          filter: { canvas_id: cid },
+          update: { $set: { sort_order: index } },
+        },
+      })),
+      { ordered: false }
+    );
+
+    res.json({ ok: true, orderedIds });
   } catch (err) {
     next(err);
   }

@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDevice } from '../device/useDevice';
 import { api } from '../lib/api';
@@ -77,6 +77,7 @@ interface PucCourse {
   termId: number | null;
   termName: string;
   termStartAt: string | null;
+  sortOrder?: number | null;
   hidden: boolean;
   aiAllowed?: boolean;
   groupMembers?: string[];
@@ -763,6 +764,84 @@ export default function PagePUC() {
   const [editingInlineSigla, setEditingInlineSigla] = useState(false);
   const [inlineSiglaDraft, setInlineSiglaDraft] = useState('');
   const [savingInlineSigla, setSavingInlineSigla] = useState(false);
+  const [reorderingCourseId, setReorderingCourseId] = useState<number | null>(null);
+  const reorderHoldTimerRef = useRef<number | null>(null);
+  const reorderPointerStartRef = useRef<{ x: number; y: number; courseId: number } | null>(null);
+  const reorderDraggingRef = useRef(false);
+  const suppressCourseClickRef = useRef(false);
+
+  const clearReorderHoldTimer = () => {
+    if (reorderHoldTimerRef.current !== null) {
+      window.clearTimeout(reorderHoldTimerRef.current);
+      reorderHoldTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearReorderHoldTimer();
+  }, []);
+
+  const persistCoursesOrder = (nextCourses: PucCourse[]) => {
+    const orderedIds = nextCourses.map((c) => c.id);
+    void api('/puc/courses/order', {
+      method: 'PUT',
+      body: JSON.stringify({ orderedIds }),
+    }).catch(() => undefined);
+  };
+
+  const moveCourseByDelta = (courseId: number, delta: -1 | 1) => {
+    setCourses((prev) => {
+      const target = prev.find((c) => c.id === courseId);
+      if (!target) return prev;
+      const sameTermIndices = prev
+        .map((c, i) => ({ c, i }))
+        .filter(({ c }) => (c.termName || 'Sem semestre') === (target.termName || 'Sem semestre') && (showHidden || !c.hidden));
+      const posInTerm = sameTermIndices.findIndex(({ c }) => c.id === courseId);
+      const nextPosInTerm = posInTerm + delta;
+      if (posInTerm < 0 || nextPosInTerm < 0 || nextPosInTerm >= sameTermIndices.length) return prev;
+      const fromIdx = sameTermIndices[posInTerm].i;
+      const toIdx = sameTermIndices[nextPosInTerm].i;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      const withOrder = next.map((c, idx) => ({ ...c, sortOrder: idx }));
+      persistCoursesOrder(withOrder);
+      return withOrder;
+    });
+  };
+
+  const swapCourseToTarget = (draggedId: number, targetId: number) => {
+    if (draggedId === targetId) return;
+    setCourses((prev) => {
+      const fromIdx = prev.findIndex((c) => c.id === draggedId);
+      const toIdx = prev.findIndex((c) => c.id === targetId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      if ((prev[fromIdx].termName || 'Sem semestre') !== (prev[toIdx].termName || 'Sem semestre')) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      const withOrder = next.map((c, idx) => ({ ...c, sortOrder: idx }));
+      persistCoursesOrder(withOrder);
+      return withOrder;
+    });
+  };
+
+  useEffect(() => {
+    if (reorderingCourseId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        setReorderingCourseId(null);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveCourseByDelta(reorderingCourseId, -1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveCourseByDelta(reorderingCourseId, 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [reorderingCourseId, showHidden]);
   const aiTurnsUsed = chatHistory.filter((t) => !t.error).length;
   const aiLimitReached = aiTurnsUsed >= MAX_AI_TURNS;
 
@@ -1984,8 +2063,9 @@ export default function PagePUC() {
                 <section key={termName} className="puc-term-group">
                   <h2 className="puc-term-title">{termName}</h2>
                   <ul className="puc-course-list">
-                    {termCourses.map((course) => {
+                    {termCourses.map((course, idxInTerm) => {
                       const active = course.id === selectedCourseId;
+                      const isReordering = reorderingCourseId === course.id;
                       const allAliases =
                         course.aliases && course.aliases.length > 0
                           ? course.aliases
@@ -1994,13 +2074,71 @@ export default function PagePUC() {
                       return (
                         <li
                           key={course.id}
-                          className={`puc-course-card${active ? ' is-selected' : ''}${course.hidden ? ' is-hidden' : ''}`}
+                          data-course-id={course.id}
+                          className={`puc-course-card${active ? ' is-selected' : ''}${course.hidden ? ' is-hidden' : ''}${isReordering ? ' is-reordering' : ''}`}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            const el = e.target as Element | null;
+                            if (el?.closest('.puc-reorder-btns, .puc-course-actions, input')) return;
+                            if (isReordering) {
+                              reorderDraggingRef.current = true;
+                              e.currentTarget.setPointerCapture?.(e.pointerId);
+                              return;
+                            }
+                            clearReorderHoldTimer();
+                            reorderPointerStartRef.current = { x: e.clientX, y: e.clientY, courseId: course.id };
+                            reorderHoldTimerRef.current = window.setTimeout(() => {
+                              reorderHoldTimerRef.current = null;
+                              suppressCourseClickRef.current = true;
+                              reorderDraggingRef.current = true;
+                              setReorderingCourseId(course.id);
+                              try {
+                                navigator.vibrate?.(35);
+                              } catch {
+                                // ignora se não suportado
+                              }
+                            }, 2000);
+                          }}
+                          onPointerMove={(e) => {
+                            if (reorderPointerStartRef.current && reorderHoldTimerRef.current !== null) {
+                              const dx = Math.abs(e.clientX - reorderPointerStartRef.current.x);
+                              const dy = Math.abs(e.clientY - reorderPointerStartRef.current.y);
+                              if (dx > 10 || dy > 10) {
+                                clearReorderHoldTimer();
+                              }
+                            }
+                            if (reorderDraggingRef.current && reorderingCourseId === course.id) {
+                              const under = document.elementFromPoint(e.clientX, e.clientY);
+                              const card = under?.closest('li[data-course-id]') as HTMLElement | null;
+                              const targetId = card ? Number(card.dataset.courseId) : NaN;
+                              if (Number.isSafeInteger(targetId) && targetId > 0 && targetId !== course.id) {
+                                swapCourseToTarget(course.id, targetId);
+                              }
+                            }
+                          }}
+                          onPointerUp={() => {
+                            clearReorderHoldTimer();
+                            reorderPointerStartRef.current = null;
+                            reorderDraggingRef.current = false;
+                          }}
+                          onPointerCancel={() => {
+                            clearReorderHoldTimer();
+                            reorderPointerStartRef.current = null;
+                            reorderDraggingRef.current = false;
+                          }}
                         >
                           <div className="puc-course-card-top">
                             <button
                               type="button"
                               className="puc-course-select"
                               onClick={() => {
+                                if (suppressCourseClickRef.current) {
+                                  suppressCourseClickRef.current = false;
+                                  return;
+                                }
+                                if (reorderingCourseId !== null && reorderingCourseId !== course.id) {
+                                  setReorderingCourseId(null);
+                                }
                                 setSelectedCourseId(course.id);
                                 setOpenPage(null);
                               }}
@@ -2054,6 +2192,36 @@ export default function PagePUC() {
                               >
                                 OK
                               </button>
+                            </div>
+                          )}
+                          {isReordering && (
+                            <div className="puc-reorder-bar">
+                              <span>Arraste ou mova</span>
+                              <div className="puc-reorder-btns">
+                                <button
+                                  type="button"
+                                  aria-label="Mover curso para cima"
+                                  disabled={idxInTerm === 0}
+                                  onClick={() => moveCourseByDelta(course.id, -1)}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Mover curso para baixo"
+                                  disabled={idxInTerm === termCourses.length - 1}
+                                  onClick={() => moveCourseByDelta(course.id, 1)}
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Concluir reordenação"
+                                  onClick={() => setReorderingCourseId(null)}
+                                >
+                                  ✓
+                                </button>
+                              </div>
                             </div>
                           )}
                         </li>
