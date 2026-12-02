@@ -6,6 +6,7 @@ import {
   buildBriefingPushPayload,
   buildBriefingSections,
   DEFAULT_BRIEFING_CONFIG,
+  formatTextForTts,
   getSaoPauloDateKey,
   isIgnoredPucAssignment,
   renderDeterministicFull,
@@ -687,5 +688,159 @@ describe('Morning Briefing — Core, Deduplication, Anti-Repetition & Service', 
     const result = await generateOrGetBriefing({ now: new Date('2026-11-26T10:30:00.000Z') }, deps);
     assert.equal(syncCalled, 1);
     assert.equal(typeof result.timingsMs.canvasSync, 'number');
+  });
+
+  it('generates smart cross-insights for tight Agenda x Delivery window and rain during Calendar event', () => {
+    const { sections } = buildBriefingSections(
+      baseInput({
+        weather: {
+          location: 'Belo Horizonte',
+          temperatureC: 22,
+          minC: 18,
+          maxC: 27,
+          description: 'nublado',
+          rainChance: { manha: 15, tarde: 70, noite: 20 },
+          maxRainChance: 70,
+          windKmh: 28,
+          windRelevant: true,
+          needsUmbrella: true,
+          needsJacket: false,
+          provider: 'open-meteo',
+        },
+        calendarEvents: [
+          {
+            id: 'primary:reuniao-tarde',
+            calendarId: 'primary',
+            title: 'Reunião de projeto',
+            start: '2026-11-26T14:00:00.000-03:00',
+            end: '2026-11-26T16:30:00.000-03:00',
+            allDay: false,
+            location: 'Campus',
+            color: '#fff',
+            calendar: 'Principal',
+          },
+        ],
+        pucCourses: [{ canvas_id: 1, name: 'Programação Modular - PUC' }],
+        pucAssignments: [
+          {
+            course_id: 1,
+            canvas_id: 77,
+            name: 'Lista de Herança',
+            due_at: '2026-11-26T18:00:00.000-03:00',
+            points_possible: 10,
+            submission_types: ['online_upload'],
+            workflow_state: 'unsubmitted',
+          },
+        ],
+      })
+    );
+
+    assert.equal(sections.cruzamentos.length, 2);
+    assert.equal(sections.cruzamentos[0].tipo, 'janela_entrega');
+    assert.match(sections.cruzamentos[0].texto, /Janela apertada/i);
+    assert.match(sections.cruzamentos[0].texto, /16h30/);
+    assert.match(sections.cruzamentos[0].texto, /18h/);
+
+    assert.equal(sections.cruzamentos[1].tipo, 'clima_agenda');
+    assert.match(sections.cruzamentos[1].texto, /70 por cento/);
+    assert.match(sections.cruzamentos[1].texto, /à tarde/);
+    assert.match(sections.cruzamentos[1].texto, /Reunião de projeto/);
+
+    const speech = renderDeterministicSpeech(sections);
+    assert.match(speech, /Janela apertada/i);
+    assert.match(speech, /70 por cento/);
+    // Não deve repetir "leve guarda-chuva" no bloco de clima quando o cruzamento de clima já orientou guarda-chuva
+    assert.equal((speech.match(/guarda-chuva/gi) || []).length, 1);
+  });
+
+  it('formats TTS text cleanly without dry acronyms or robotic punctuation and avoids repeating focus items/numbers', () => {
+    const tts = formatTextForTts('Vento de 35 km/h; entrega de PM em 20 min (75%).');
+    assert.equal(tts, 'Vento de 35 quilômetros por hora. entrega de Programação Modular em 20 minutos, 75 por cento.');
+    assert.ok(!tts.includes(';'));
+    assert.ok(!tts.includes('km/h'));
+    assert.ok(!tts.includes('%'));
+
+    const { sections } = buildBriefingSections(
+      baseInput({
+        pucCourses: [{ canvas_id: 1, name: 'Programação Modular - PUC' }],
+        pucAssignments: [
+          {
+            course_id: 1,
+            canvas_id: 1,
+            name: 'Entrega Unica',
+            due_at: '2026-11-26T20:00:00.000-03:00',
+            points_possible: 15,
+            submission_types: ['online_upload'],
+            workflow_state: 'unsubmitted',
+          },
+        ],
+      })
+    );
+
+    const speech = renderDeterministicSpeech(sections);
+    // "Entrega Unica" aparece no Foco do dia com "Programação Modular" e NÃO deve ser repetida na seção PUC
+    assert.match(speech, /Foco do dia:.*Programação Modular: Entrega Unica/);
+    assert.equal((speech.match(/Entrega Unica/g) || []).length, 1);
+    assert.ok(!speech.includes(';'));
+    assert.ok(!/\bPM\b/.test(speech));
+  });
+
+  it('computes intra-day delta on refresh=1 for both unchanged and changed states', async () => {
+    let tasksList = [
+      { _id: 't1', titulo: 'Comprar café', inicio: '2026-11-26T12:00:00.000-03:00', feito: false },
+    ];
+    let calendarList = [
+      {
+        id: 'primary:ev1',
+        calendarId: 'primary',
+        title: 'Reunião de alinhamento',
+        start: '2026-11-26T14:00:00.000-03:00',
+        end: '2026-11-26T15:00:00.000-03:00',
+        allDay: false,
+        location: 'Sala 3',
+        color: '#86d7c0',
+        calendar: 'Principal',
+      },
+    ];
+
+    const { deps } = createMemoryDeps({
+      sources: {
+        fetchTasks: async () => tasksList,
+        fetchCalendar: async () => calendarList,
+      },
+      aiCaller: async () => {
+        throw new Error('no_ai_providers_configured');
+      },
+    });
+
+    const morning = new Date('2026-11-26T10:30:00.000Z'); // 07:30 BRT
+    const first = await generateOrGetBriefing({ now: morning }, deps);
+    assert.equal(first.sections.mudancasDesdeUltimoAviso, undefined);
+
+    // Refresh sem mudanças às 10:00 BRT
+    const midMorning = new Date('2026-11-26T13:00:00.000Z');
+    const unchanged = await generateOrGetBriefing({ now: midMorning, refresh: true }, deps);
+    assert.ok(unchanged.sections.mudancasDesdeUltimoAviso);
+    assert.equal(unchanged.sections.mudancasDesdeUltimoAviso?.semMudancas, true);
+    assert.equal(unchanged.sections.mudancasDesdeUltimoAviso?.comparadoComHorario, '7h30');
+    assert.match(unchanged.speech, /Desde o último aviso das 7h30, nada mudou\./);
+
+    // Agora conclui tarefa t1, entra tarefa t2 e evento ev1 sai da agenda
+    tasksList = [
+      { _id: 't2', titulo: 'Enviar relatório financeiro', inicio: '2026-11-26T17:00:00.000-03:00', feito: false },
+    ];
+    calendarList = [];
+
+    const afternoon = new Date('2026-11-26T16:00:00.000Z');
+    const changed = await generateOrGetBriefing({ now: afternoon, refresh: true }, deps);
+    const delta = changed.sections.mudancasDesdeUltimoAviso;
+    assert.ok(delta);
+    assert.equal(delta?.semMudancas, false);
+    assert.deepEqual(delta?.novasTarefas, ['Enviar relatório financeiro']);
+    assert.deepEqual(delta?.tarefasConcluidas, ['Comprar café']);
+    assert.deepEqual(delta?.eventosRemovidos, ['Reunião de alinhamento às 14h']);
+    assert.match(changed.speech, /Desde o último aviso das 10h/);
+    assert.match(changed.speech, /Enviar relatório financeiro/);
+    assert.match(changed.full, /Atualização desde 10h/);
   });
 });

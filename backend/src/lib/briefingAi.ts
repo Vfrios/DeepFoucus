@@ -3,6 +3,7 @@ import { provedores } from './ai';
 import { resolveAvailableModels } from './aiModels';
 import {
   BriefingSections,
+  formatTextForTts,
   stripMarkdownAndEmoji,
   validateBriefingText,
 } from './briefingCore';
@@ -12,7 +13,7 @@ export const SPEECH_MAX_WORDS = 160;
 export const FULL_MAX_WORDS = 450;
 
 export const BRIEFING_AI_SYSTEM_PROMPT = `
-Você é um assistente pessoal direto e objetivo. Redija o briefing da manhã em português do Brasil natural para ser falado pelo iPhone.
+Você é um assistente pessoal direto e objetivo. Redija o briefing em português do Brasil natural para ser falado em voz alta pelo iPhone (TTS/Siri).
 Retorne APENAS JSON válido no formato {"speech":"...","full":"..."}.
 
 Regras obrigatórias:
@@ -20,10 +21,15 @@ Regras obrigatórias:
 2. NÃO adicione frases genéricas de motivação, conselhos genéricos ou saudações repetidas.
 3. NÃO use markdown (sem asteriscos, sem hashtags, sem crases, sem listas com hífen) e NÃO use emojis.
 4. Use horários por extenso curto ("às 18h", "às 19h30") e datas relativas ("hoje", "amanhã", "sexta").
-5. Mantenha a ordem das seções: cabeçalho, foco do dia, clima, agenda, PUC, tarefas, alertas do sistema e notas de falha (omitindo qualquer seção nula ou vazia).
-6. Nunca repita o mesmo item ou o mesmo número duas vezes. Se algo já foi dito no Foco do dia, não repita os mesmos detalhes depois.
-7. "speech": entre 15 e 25 segundos falados (máximo de 150 palavras). Inclua TUDO o que for importante do dia e de amanhã (Canvas): saudação + data, foco do dia, clima em uma frase, eventos da agenda, entregas PUC (atrasadas, hoje e amanhã), tarefas de hoje/atrasadas, contagem de a verificar/prontas para enviar e alertas reais.
-8. "full": versão completa para ler na tela, com todas as seções presentes nos dados, em parágrafos curtos separados por linha em branco.
+5. Mantenha a ordem das seções: cabeçalho, atualização desde o último aviso (se houver mudancasDesdeUltimoAviso), foco do dia, alertas cruzados (cruzamentos), clima, agenda, faculdade/PUC, tarefas, alertas do sistema e notas de falha (omitindo qualquer seção nula ou vazia).
+6. NUNCA repita o mesmo item, horário ou número duas vezes. Se algo já foi dito no Foco do dia (ou em cruzamentos), NÃO repita esse item nem a mesma contagem ou pontuação nas seções seguintes.
+7. Escrita otimizada para voz (TTS) no campo "speech":
+   - Evite siglas secas e abreviações difíceis de pronunciar: escreva "quilômetros por hora" em vez de "km/h", "minutos" em vez de "min", "por cento" em vez de "%", "Programação Modular" em vez de "PM", "Trabalho Interdisciplinar" em vez de "TI", "Desenvolvimento Web" em vez de "DIAW".
+   - Use frases curtas com ponto final e vírgulas naturais para dar ritmo e respiro na fala. Evite ponto e vírgula, parênteses, barras e rótulos repetitivos com dois-pontos no "speech".
+8. Cruzamentos (Agenda x Entregas x Clima): quando houver itens em "cruzamentos", destaque o alerta acionável de forma natural (como janela apertada entre compromisso e entrega, ou chuva prevista no horário de um compromisso), sem repetir o mesmo conselho de guarda-chuva no clima.
+9. Delta intra-dia: quando "mudancasDesdeUltimoAviso" estiver presente (chamada de atualização no mesmo dia), comece logo após o cabeçalho destacando o que mudou desde o horário indicado. Se "semMudancas" for true, avise de forma breve que nada mudou desde o último aviso e lembre apenas do foco principal ou próximo compromisso, sem repetir o dia inteiro.
+10. "speech": entre 15 e 25 segundos falados (máximo de 150 palavras), cobrindo o essencial do dia e de amanhã sem repetição.
+11. "full": versão completa para ler na tela, com todas as seções presentes nos dados, em parágrafos curtos separados por linha em branco.
 `.trim();
 
 export interface BriefingAiRedactionResult {
@@ -162,11 +168,16 @@ export async function redactBriefingWithAI(
     const fullCheck = validateBriefingText(rawFull, FULL_MAX_WORDS);
 
     // Se vier com markdown/emoji leve mas dentro do limite, sanitiza e revalida; se estourar limite ou vier vazio, cai no determinístico
-    const finalSpeech = speechCheck.ok
+    const sanitizedSpeech = speechCheck.ok
       ? speechCheck.text
       : validateBriefingText(stripMarkdownAndEmoji(rawSpeech), SPEECH_MAX_WORDS).ok
         ? stripMarkdownAndEmoji(rawSpeech)
         : null;
+    const ttsSpeech = sanitizedSpeech ? formatTextForTts(sanitizedSpeech) : null;
+    const finalSpeech =
+      ttsSpeech && validateBriefingText(ttsSpeech, SPEECH_MAX_WORDS).ok
+        ? ttsSpeech
+        : sanitizedSpeech;
 
     const finalFull = fullCheck.ok
       ? fullCheck.text

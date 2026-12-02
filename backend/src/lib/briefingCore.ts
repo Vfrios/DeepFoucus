@@ -307,6 +307,14 @@ export interface BriefingSnapshot {
   generatedAt: string;
   reportedNewsIds: string[];
   assignmentSnapshots: Record<string, AssignmentSnapshotEntry>;
+  taskIds?: string[];
+  taskTitles?: Record<string, string>;
+  calendarEventIds?: string[];
+  calendarEventTitles?: Record<string, string>;
+  pucActiveIds?: string[];
+  pucActiveTitles?: Record<string, string>;
+  weatherRainMax?: number | null;
+  weatherNeedsUmbrella?: boolean;
 }
 
 export interface BriefingRawInput {
@@ -332,6 +340,25 @@ export interface BriefingFocusItem {
   titulo: string;
   motivo: string;
   prioridade: number;
+}
+
+export interface BriefingCrossInsight {
+  tipo: 'clima_agenda' | 'janela_entrega';
+  texto: string;
+}
+
+export interface BriefingDeltaSection {
+  comparadoComHorario: string;
+  semMudancas: boolean;
+  novasTarefas: string[];
+  tarefasConcluidas: string[];
+  novosEventos: string[];
+  eventosRemovidos: string[];
+  novasEntregasPuc: string[];
+  entregasPucConcluidas: string[];
+  novidadesPuc: string[];
+  mudancaClima: string | null;
+  resumoItens: string[];
 }
 
 export interface BriefingCalendarEventItem {
@@ -415,7 +442,9 @@ export interface BriefingSections {
     saudacao: string;
     dataTexto: string;
   };
+  mudancasDesdeUltimoAviso?: BriefingDeltaSection | null;
   focoDoDia: BriefingFocusItem[];
+  cruzamentos: BriefingCrossInsight[];
   clima: DetailedWeather | null;
   agenda: BriefingCalendarSection | null;
   puc: BriefingPucSection | null;
@@ -1191,6 +1220,64 @@ export function buildBriefingSections(input: BriefingRawInput): BuildBriefingSec
   focusCandidates.sort((a, b) => b.prioridade - a.prioridade);
   const focoDoDia = focusCandidates.slice(0, 3);
 
+  // ---- 6.5. Smart Cross-Insights (Agenda x Entregas x Clima, max 2) ----
+  const climaSection =
+    config.sections.weather && !input.failedSources.includes('weather') ? input.weather : null;
+  const cruzamentos: BriefingCrossInsight[] = [];
+
+  // (a) Agenda x Entregas PUC que vencem hoje (janela apertada ou sobreposição)
+  if (agendaSection && agendaSection.eventos.length > 0 && venceHojeAll.length > 0) {
+    let bestTight: { gapMs: number; texto: string } | null = null;
+    for (const item of venceHojeAll) {
+      if (!item.dueMs || item.dueMs <= now.getTime()) continue;
+      for (const ev of agendaSection.eventos) {
+        if (ev.allDay) continue;
+        // Evento cruza o prazo da entrega
+        if (ev.startMs <= item.dueMs && ev.endMs >= item.dueMs) {
+          const texto = `Atenção ao prazo, a entrega ${item.sigla} ${item.nome} vence às ${item.prazo || formatSpokenTime(new Date(item.dueMs))}, durante ${ev.titulo}. Vale adiantar antes das ${ev.horario}.`;
+          if (!bestTight || -1 < bestTight.gapMs) {
+            bestTight = { gapMs: -1, texto };
+          }
+          continue;
+        }
+        // Evento termina menos de 2h antes do prazo da entrega
+        const gapMs = item.dueMs - ev.endMs;
+        if (gapMs > 0 && gapMs <= 120 * 60_000) {
+          const endClock = formatSpokenTime(new Date(ev.endMs));
+          const texto = `Janela apertada, ${ev.titulo} termina às ${endClock} e a entrega ${item.sigla} ${item.nome} vence às ${item.prazo || formatSpokenTime(new Date(item.dueMs))}. Vale adiantar antes das ${ev.horario}.`;
+          if (!bestTight || gapMs < bestTight.gapMs) {
+            bestTight = { gapMs, texto };
+          }
+        }
+      }
+    }
+    if (bestTight) {
+      cruzamentos.push({ tipo: 'janela_entrega', texto: bestTight.texto });
+    }
+  }
+
+  // (b) Clima x Agenda (chuva >= 50% no período de um compromisso do dia)
+  if (climaSection && agendaSection && agendaSection.eventos.length > 0) {
+    const periodInfo = (startMs: number): { key: 'manha' | 'tarde' | 'noite'; label: string } => {
+      const mins = getSaoPauloMinutesOfDay(new Date(startMs));
+      if (mins < 12 * 60) return { key: 'manha', label: 'pela manhã' };
+      if (mins < 18 * 60) return { key: 'tarde', label: 'à tarde' };
+      return { key: 'noite', label: 'à noite' };
+    };
+    for (const ev of agendaSection.eventos) {
+      if (ev.allDay || ev.endMs <= now.getTime()) continue;
+      const p = periodInfo(ev.startMs);
+      const chance = climaSection.rainChance?.[p.key];
+      if (typeof chance === 'number' && chance >= 50) {
+        cruzamentos.push({
+          tipo: 'clima_agenda',
+          texto: `Há ${chance} por cento de chance de chuva ${p.label}, no horário de ${ev.titulo} às ${ev.horario}. Vale sair com margem e guarda-chuva.`,
+        });
+        break;
+      }
+    }
+  }
+
   // ---- 7. Discrete Failure Notes (only when relevant) ----
   const sourceLabels: Record<string, string> = {
     weather: 'Clima indisponível agora.',
@@ -1209,13 +1296,32 @@ export function buildBriefingSections(input: BriefingRawInput): BuildBriefingSec
       dataTexto: formatHeaderDate(now),
     },
     focoDoDia,
-    clima: config.sections.weather && !input.failedSources.includes('weather') ? input.weather : null,
+    cruzamentos: cruzamentos.slice(0, 2),
+    clima: climaSection,
     agenda: agendaSection,
     puc: pucSection,
     alertasSistema,
     tarefas: tarefasSection,
     notasFalha,
   };
+
+  // Intra-day snapshot maps (para diff em refresh=1 no mesmo dia)
+  const taskTitles: Record<string, string> = {};
+  if (tarefasSection) {
+    for (const t of tarefasSection.itens) {
+      taskTitles[t.id] = t.titulo;
+    }
+  }
+  const calendarEventTitles: Record<string, string> = {};
+  if (agendaSection) {
+    for (const ev of agendaSection.eventos) {
+      calendarEventTitles[ev.id] = `${ev.titulo} às ${ev.horario}`;
+    }
+  }
+  const pucActiveTitles: Record<string, string> = {};
+  for (const item of [...atrasadasAll, ...venceHojeAll, ...venceAmanhaAll, ...precisaDeVoceAll]) {
+    pucActiveTitles[item.id] = `${item.sigla} ${item.nome}`;
+  }
 
   return {
     sections,
@@ -1224,8 +1330,178 @@ export function buildBriefingSections(input: BriefingRawInput): BuildBriefingSec
       generatedAt: now.toISOString(),
       reportedNewsIds: Array.from(nextReportedNewsIds).slice(-500),
       assignmentSnapshots: nextAssignmentSnapshots,
+      taskIds: Object.keys(taskTitles),
+      taskTitles,
+      calendarEventIds: Object.keys(calendarEventTitles),
+      calendarEventTitles,
+      pucActiveIds: Object.keys(pucActiveTitles),
+      pucActiveTitles,
+      weatherRainMax: climaSection ? climaSection.maxRainChance : null,
+      weatherNeedsUmbrella: climaSection ? climaSection.needsUmbrella : undefined,
     },
   };
+}
+
+// ---------- Intra-Day Delta (refresh=1) ----------
+
+function extractTaskMap(
+  snapshot: BriefingSnapshot,
+  sections: BriefingSections
+): Record<string, string> {
+  if (snapshot.taskTitles) return snapshot.taskTitles;
+  const out: Record<string, string> = {};
+  for (const t of sections.tarefas?.itens ?? []) out[t.id] = t.titulo;
+  return out;
+}
+
+function extractCalendarMap(
+  snapshot: BriefingSnapshot,
+  sections: BriefingSections
+): Record<string, string> {
+  if (snapshot.calendarEventTitles) return snapshot.calendarEventTitles;
+  const out: Record<string, string> = {};
+  for (const ev of sections.agenda?.eventos ?? []) out[ev.id] = `${ev.titulo} às ${ev.horario}`;
+  return out;
+}
+
+function extractPucActiveMap(
+  snapshot: BriefingSnapshot,
+  sections: BriefingSections
+): Record<string, string> {
+  if (snapshot.pucActiveTitles) return snapshot.pucActiveTitles;
+  const out: Record<string, string> = {};
+  const p = sections.puc;
+  if (!p) return out;
+  for (const item of [...p.atrasadas, ...p.venceHoje, ...p.venceAmanha, ...p.precisaDeVoce]) {
+    out[item.id] = `${item.sigla} ${item.nome}`;
+  }
+  return out;
+}
+
+export function computeIntraDayDelta(
+  prev: { generatedAt: string; sections: BriefingSections; snapshot: BriefingSnapshot },
+  currentSections: BriefingSections,
+  currentSnapshot: BriefingSnapshot
+): BriefingDeltaSection {
+  const prevTasks = extractTaskMap(prev.snapshot, prev.sections);
+  const currTasks = extractTaskMap(currentSnapshot, currentSections);
+  const novasTarefas = Object.keys(currTasks)
+    .filter((id) => !(id in prevTasks))
+    .map((id) => currTasks[id]);
+  const tarefasConcluidas = Object.keys(prevTasks)
+    .filter((id) => !(id in currTasks))
+    .map((id) => prevTasks[id]);
+
+  const prevCal = extractCalendarMap(prev.snapshot, prev.sections);
+  const currCal = extractCalendarMap(currentSnapshot, currentSections);
+  const novosEventos = Object.keys(currCal)
+    .filter((id) => !(id in prevCal))
+    .map((id) => currCal[id]);
+  const eventosRemovidos = Object.keys(prevCal)
+    .filter((id) => !(id in currCal))
+    .map((id) => prevCal[id]);
+
+  const prevPuc = extractPucActiveMap(prev.snapshot, prev.sections);
+  const currPuc = extractPucActiveMap(currentSnapshot, currentSections);
+  const novasEntregasPuc = Object.keys(currPuc)
+    .filter((id) => !(id in prevPuc))
+    .map((id) => currPuc[id]);
+  const entregasPucConcluidas = Object.keys(prevPuc)
+    .filter((id) => !(id in currPuc))
+    .map((id) => prevPuc[id]);
+
+  const prevNewsIds = new Set((prev.sections.puc?.novidades ?? []).map((n) => n.id));
+  const novidadesPuc = (currentSections.puc?.novidades ?? [])
+    .filter((n) => !prevNewsIds.has(n.id))
+    .map((n) => n.texto);
+
+  let mudancaClima: string | null = null;
+  const prevUmbrella = prev.snapshot.weatherNeedsUmbrella ?? prev.sections.clima?.needsUmbrella;
+  const currUmbrella = currentSnapshot.weatherNeedsUmbrella ?? currentSections.clima?.needsUmbrella;
+  const prevRain = prev.snapshot.weatherRainMax ?? prev.sections.clima?.maxRainChance ?? null;
+  const currRain = currentSnapshot.weatherRainMax ?? currentSections.clima?.maxRainChance ?? null;
+
+  if (prevUmbrella === false && currUmbrella === true) {
+    mudancaClima = 'a previsão agora indica chuva, vale levar guarda-chuva';
+  } else if (
+    typeof prevRain === 'number' &&
+    typeof currRain === 'number' &&
+    currRain - prevRain >= 30
+  ) {
+    mudancaClima = `a chance de chuva subiu para ${currRain} por cento`;
+  }
+
+  const resumoItens: string[] = [];
+  if (novasEntregasPuc.length > 0) {
+    resumoItens.push(`entrou na faculdade: ${novasEntregasPuc.slice(0, 2).join(' e ')}`);
+  }
+  if (entregasPucConcluidas.length > 0) {
+    resumoItens.push(`concluído na faculdade: ${entregasPucConcluidas.slice(0, 2).join(' e ')}`);
+  }
+  if (novasTarefas.length > 0) {
+    resumoItens.push(`nova tarefa: ${novasTarefas.slice(0, 2).join(' e ')}`);
+  }
+  if (tarefasConcluidas.length > 0) {
+    resumoItens.push(`tarefa concluída: ${tarefasConcluidas.slice(0, 2).join(' e ')}`);
+  }
+  if (novosEventos.length > 0) {
+    resumoItens.push(`novo compromisso na agenda: ${novosEventos.slice(0, 2).join(' e ')}`);
+  }
+  if (eventosRemovidos.length > 0) {
+    resumoItens.push(`saiu da agenda: ${eventosRemovidos.slice(0, 2).join(' e ')}`);
+  }
+  if (novidadesPuc.length > 0) {
+    resumoItens.push(novidadesPuc[0]);
+  }
+  if (mudancaClima) {
+    resumoItens.push(mudancaClima);
+  }
+
+  return {
+    comparadoComHorario: formatSpokenTime(prev.generatedAt) || 'mais cedo',
+    semMudancas: resumoItens.length === 0,
+    novasTarefas,
+    tarefasConcluidas,
+    novosEventos,
+    eventosRemovidos,
+    novasEntregasPuc,
+    entregasPucConcluidas,
+    novidadesPuc,
+    mudancaClima,
+    resumoItens: resumoItens.slice(0, 4),
+  };
+}
+
+// ---------- TTS Formatting Helper ----------
+
+const TTS_ACRONYM_MAP: Array<[RegExp, string]> = [
+  [/\bkm\/h\b/gi, 'quilômetros por hora'],
+  [/\b(\d+)\s*min\b/gi, '$1 minutos'],
+  [/(\d+)\s*%/g, '$1 por cento'],
+  [/\bPM\b/g, 'Programação Modular'],
+  [/\bTI\b/g, 'Trabalho Interdisciplinar'],
+  [/\bDIAW\b/g, 'Desenvolvimento Web'],
+  [/\bIHC\b/g, 'I H C'],
+];
+
+/**
+ * Normaliza siglas secas, unidades abreviadas e pontuação robótica para leitura fluida em TTS (iPhone/Siri).
+ */
+export function formatTextForTts(text: string): string {
+  let out = String(text || '');
+  for (const [pattern, replacement] of TTS_ACRONYM_MAP) {
+    out = out.replace(pattern, replacement);
+  }
+  // Suaviza ponto e vírgula e barras para pausas naturais de fala
+  out = out
+    .replace(/\s*;\s*/g, '. ')
+    .replace(/\s*\(([^)]+)\)/g, ', $1')
+    .replace(/\s+\/\s+/g, ' ou ')
+    .replace(/\.\s*\./g, '.')
+    .replace(/,\s*\./g, '.')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  return out;
 }
 
 // ---------- Text Sanitization & Validation ----------
@@ -1306,6 +1582,16 @@ function joinWithOverflow(items: string[], overflow: number): string {
   return base;
 }
 
+function joinSpokenWithOverflow(items: string[], overflow: number): string {
+  if (items.length === 0) return '';
+  const base =
+    items.length === 1
+      ? items[0]
+      : `${items.slice(0, -1).join(', ')} e ${items[items.length - 1]}`;
+  if (overflow > 0) return `${base}, e mais ${overflow}`;
+  return base;
+}
+
 export function renderDeterministicSpeech(
   sections: BriefingSections,
   opts: { aiUnavailableNotice?: boolean } = {}
@@ -1315,82 +1601,162 @@ export function renderDeterministicSpeech(
   // 1. Cabeçalho
   blocks.push(`${sections.cabecalho.saudacao}. ${sections.cabecalho.dataTexto}.`);
 
-  // 2. Foco do dia (sempre primeiro após cabeçalho)
-  if (sections.focoDoDia.length > 0) {
-    const itens = sections.focoDoDia.map((f) => `${f.titulo}, ${f.motivo}`).join('; ');
-    blocks.push(`Foco do dia: ${itens}.`);
+  // 1.5. Delta intra-dia (quando chamado com refresh=1 no mesmo dia)
+  const delta = sections.mudancasDesdeUltimoAviso;
+  if (delta) {
+    if (delta.semMudancas) {
+      blocks.push(`Desde o último aviso das ${delta.comparadoComHorario}, nada mudou.`);
+      if (sections.focoDoDia.length > 0) {
+        const top = sections.focoDoDia[0];
+        blocks.push(
+          formatTextForTts(`Seu foco principal segue sendo ${top.titulo}, ${top.motivo}.`)
+        );
+      }
+      if (sections.notasFalha.length > 0) {
+        blocks.push(formatTextForTts(sections.notasFalha.join(' ')));
+      }
+      if (opts.aiUnavailableNotice) {
+        blocks.push('Aviso: nenhuma IA estava disponível agora, resumo montado pelo sistema.');
+      }
+      return stripMarkdownAndEmoji(blocks.join('\n\n'));
+    }
+    blocks.push(
+      formatTextForTts(
+        `Desde o último aviso das ${delta.comparadoComHorario}, ${delta.resumoItens.join('. ')}.`
+      )
+    );
   }
 
-  // 3. Clima em uma frase curta
+  // Conjunto de itens já citados no Foco do dia (evita repetir item ou número nas seções seguintes)
+  const focusIds = new Set(sections.focoDoDia.map((f) => f.id));
+
+  // 2. Foco do dia (sempre primeiro após cabeçalho/delta)
+  if (sections.focoDoDia.length > 0) {
+    const itens = sections.focoDoDia.map((f) => `${f.titulo}, ${f.motivo}`).join('. ');
+    blocks.push(formatTextForTts(`Foco do dia: ${itens}.`));
+  }
+
+  // 2.5. Cruzamentos inteligentes (Agenda x Entregas x Clima)
+  const hasWeatherCross = sections.cruzamentos.some((c) => c.tipo === 'clima_agenda');
+  if (sections.cruzamentos.length > 0) {
+    const crossText = sections.cruzamentos.map((c) => c.texto).join(' ');
+    blocks.push(formatTextForTts(crossText));
+  }
+
+  // 3. Clima em uma frase curta e natural para voz
   if (sections.clima) {
     const w = sections.clima;
     const extras: string[] = [];
-    if (w.needsUmbrella) extras.push('leve guarda-chuva');
+    if (w.needsUmbrella && !hasWeatherCross) extras.push('leve guarda-chuva');
     if (w.needsJacket) extras.push('leve agasalho');
     if (w.windRelevant && w.windKmh) extras.push(`vento de ${w.windKmh} km/h`);
     const extraTxt = extras.length ? `, ${extras.join(' e ')}` : '';
-    blocks.push(`Clima: ${w.temperatureC} graus, mínima ${w.minC} e máxima ${w.maxC}${extraTxt}.`);
+    blocks.push(
+      formatTextForTts(
+        `Agora faz ${w.temperatureC} graus, com mínima de ${w.minC} e máxima de ${w.maxC}${extraTxt}.`
+      )
+    );
   }
 
-  // 4. Agenda resumida
+  // 4. Agenda resumida (sem repetir o que já está no Foco do dia)
   if (sections.agenda) {
     const ag = sections.agenda;
     const agParts: string[] = [];
-    if (ag.eventos.length > 0) {
-      const top = ag.eventos.slice(0, 3).map((e) => `${e.titulo} às ${e.horario}`);
-      const rem = ag.eventos.length - top.length + ag.overflowEventos;
-      agParts.push(`Agenda: ${joinWithOverflow(top, rem)}.`);
+    const remainingEvents = ag.eventos.filter(
+      (e) => !focusIds.has(e.id) && !focusIds.has(`nextcal:${e.titulo}`)
+    );
+    if (remainingEvents.length > 0) {
+      const top = remainingEvents.slice(0, 3).map((e) => `${e.titulo} às ${e.horario}`);
+      const rem = remainingEvents.length - top.length + ag.overflowEventos;
+      agParts.push(`Na agenda, ${joinSpokenWithOverflow(top, rem)}.`);
     }
     if (ag.conflitos.length > 0) {
-      agParts.push(`Atenção ao conflito às ${ag.conflitos[0].horario}.`);
+      const c = ag.conflitos[0];
+      if (!focusIds.has(`conflict:${c.a}:${c.b}`)) {
+        agParts.push(`Atenção ao conflito às ${c.horario}.`);
+      }
     }
     if (ag.janelasLivres.length > 0) {
       const j = ag.janelasLivres[0];
-      agParts.push(`Janela livre das ${j.inicio} às ${j.fim}.`);
+      agParts.push(`Você tem janela livre das ${j.inicio} às ${j.fim}.`);
     }
     if (ag.diaInteiro.length > 0 && ag.eventos.length === 0) {
-      agParts.push(`Dia inteiro: ${ag.diaInteiro.slice(0, 2).join(', ')}.`);
+      agParts.push(`Dia inteiro, ${ag.diaInteiro.slice(0, 2).join(' e ')}.`);
     }
-    if (agParts.length > 0) blocks.push(agParts.join(' '));
+    if (agParts.length > 0) blocks.push(formatTextForTts(agParts.join(' ')));
   }
 
-  // 5. PUC entregas hoje/amanhã + contagens
+  // 5. PUC entregas hoje/amanhã + contagens (sem repetir itens nem números já ditos no Foco)
   if (sections.puc) {
     const p = sections.puc;
     const pucParts: string[] = [];
-    if (p.atrasadas.length > 0) {
-      const top = p.atrasadas.slice(0, 2).map((i) => `${i.sigla} ${i.nome}`);
-      const rem = p.atrasadas.length - top.length + p.overflowAtrasadas;
-      pucParts.push(`PUC atrasadas: ${joinWithOverflow(top, rem)}.`);
+
+    const remAtrasadas = p.atrasadas.filter((i) => !focusIds.has(i.id));
+    if (remAtrasadas.length > 0 || p.overflowAtrasadas > 0) {
+      const top = remAtrasadas.slice(0, 2).map((i) => `${i.sigla} ${i.nome}`);
+      const rem = remAtrasadas.length - top.length + p.overflowAtrasadas;
+      if (top.length > 0) {
+        pucParts.push(`Ainda em atraso na faculdade, ${joinSpokenWithOverflow(top, rem)}.`);
+      } else if (rem > 0) {
+        pucParts.push(`Há mais ${rem} entregas em atraso na faculdade.`);
+      }
     }
-    if (p.venceHoje.length > 0) {
-      const top = p.venceHoje.slice(0, 2).map((i) => `${i.sigla} ${i.nome}${i.prazo ? ` às ${i.prazo}` : ''}`);
-      const rem = p.venceHoje.length - top.length + p.overflowVenceHoje;
-      pucParts.push(`Vence hoje: ${joinWithOverflow(top, rem)}.`);
+
+    const remHoje = p.venceHoje.filter((i) => !focusIds.has(i.id));
+    if (remHoje.length > 0 || p.overflowVenceHoje > 0) {
+      const top = remHoje.slice(0, 2).map((i) => `${i.sigla} ${i.nome}${i.prazo ? ` às ${i.prazo}` : ''}`);
+      const rem = remHoje.length - top.length + p.overflowVenceHoje;
+      if (top.length > 0) {
+        pucParts.push(`Também vence hoje, ${joinSpokenWithOverflow(top, rem)}.`);
+      } else if (rem > 0) {
+        pucParts.push(`Há mais ${rem} entregas vencendo hoje.`);
+      }
     }
-    if (p.venceAmanha.length > 0) {
-      const top = p.venceAmanha.slice(0, 2).map((i) => `${i.sigla} ${i.nome}${i.prazo ? ` às ${i.prazo}` : ''}`);
-      const rem = p.venceAmanha.length - top.length + p.overflowVenceAmanha;
-      pucParts.push(`Amanhã: ${joinWithOverflow(top, rem)}.`);
+
+    const remAmanha = p.venceAmanha.filter((i) => !focusIds.has(i.id));
+    if (remAmanha.length > 0 || p.overflowVenceAmanha > 0) {
+      const top = remAmanha.slice(0, 2).map((i) => `${i.sigla} ${i.nome}${i.prazo ? ` às ${i.prazo}` : ''}`);
+      const rem = remAmanha.length - top.length + p.overflowVenceAmanha;
+      if (top.length > 0) {
+        pucParts.push(`Para amanhã, ${joinSpokenWithOverflow(top, rem)}.`);
+      } else if (rem > 0) {
+        pucParts.push(`Há mais ${rem} entregas para amanhã.`);
+      }
     }
+
+    const prontasInFocus = p.prontasParaEnviar.filter((i) => focusIds.has(i.id)).length;
+    const precisaInFocus = p.precisaDeVoce.filter((i) => focusIds.has(i.id)).length;
+    const remProntasCount = Math.max(0, p.totalProntasParaEnviar - prontasInFocus);
+    const remPrecisaCount = Math.max(0, p.precisaDeVoce.length - precisaInFocus);
+
     const counts: string[] = [];
     if (p.totalAVerificar > 0) counts.push(`${p.totalAVerificar} a verificar`);
-    if (p.totalProntasParaEnviar > 0) counts.push(`${p.totalProntasParaEnviar} prontas para enviar`);
-    if (p.precisaDeVoce.length > 0) counts.push(`${p.precisaDeVoce.length} precisando de você`);
+    if (remProntasCount > 0) counts.push(`${remProntasCount} prontas para enviar`);
+    if (remPrecisaCount > 0) counts.push(`${remPrecisaCount} precisando de você`);
     if (counts.length > 0) {
-      pucParts.push(`Na PUC: ${counts.join(', ')}.`);
+      pucParts.push(`Na faculdade, ${joinSpokenWithOverflow(counts, 0)}.`);
     }
-    if (pucParts.length > 0) blocks.push(pucParts.join(' '));
+    if (pucParts.length > 0) blocks.push(formatTextForTts(pucParts.join(' ')));
+  }
+
+  // 5.5. Tarefas (apenas as que ainda não apareceram no Foco do dia)
+  if (sections.tarefas && sections.tarefas.itens.length > 0) {
+    const remTasks = sections.tarefas.itens.filter((t) => !focusIds.has(t.id));
+    if (remTasks.length > 0) {
+      const top = remTasks.slice(0, 2).map((t) => `${t.titulo}${t.horario ? ` às ${t.horario}` : ''}`);
+      const rem = remTasks.length - top.length + sections.tarefas.overflow;
+      blocks.push(formatTextForTts(`Nas tarefas, ${joinSpokenWithOverflow(top, rem)}.`));
+    }
   }
 
   // 6. Alertas do sistema
   if (sections.alertasSistema.length > 0) {
-    blocks.push(`Alertas: ${sections.alertasSistema.slice(0, 2).join(' ')}`);
+    blocks.push(formatTextForTts(`Alertas: ${sections.alertasSistema.slice(0, 2).join(' ')}`));
   }
 
   // 7. Notas de falha de fontes
   if (sections.notasFalha.length > 0) {
-    blocks.push(sections.notasFalha.join(' '));
+    blocks.push(formatTextForTts(sections.notasFalha.join(' ')));
   }
 
   // 8. Aviso obrigatório quando nenhuma das 3 IAs estava disponível
@@ -1409,9 +1775,24 @@ export function renderDeterministicFull(
 
   blocks.push(`${sections.cabecalho.saudacao}. ${sections.cabecalho.dataTexto}.`);
 
+  const delta = sections.mudancasDesdeUltimoAviso;
+  if (delta) {
+    if (delta.semMudancas) {
+      blocks.push(`Atualização desde ${delta.comparadoComHorario}: nada mudou desde o último aviso.`);
+    } else {
+      blocks.push(
+        `Atualização desde ${delta.comparadoComHorario}: ${delta.resumoItens.join('; ')}.`
+      );
+    }
+  }
+
   if (sections.focoDoDia.length > 0) {
     const linhas = sections.focoDoDia.map((f) => `${f.titulo} (${f.motivo})`).join('; ');
     blocks.push(`Foco do dia: ${linhas}.`);
+  }
+
+  if (sections.cruzamentos.length > 0) {
+    blocks.push(`Alertas cruzados: ${sections.cruzamentos.map((c) => c.texto).join(' ')}`);
   }
 
   if (sections.clima) {

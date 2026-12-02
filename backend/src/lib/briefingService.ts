@@ -16,6 +16,7 @@ import {
   BriefingSnapshot,
   buildBriefingPushPayload,
   buildBriefingSections,
+  computeIntraDayDelta,
   getDefaultBriefingConfig,
   getSaoPauloDateKey,
   isValidClock,
@@ -408,11 +409,11 @@ export async function generateOrGetBriefing(
     total: 0,
   };
 
-  // 1. Config + Cache lookup
+  // 1. Config + Cache lookup (também carrega o doc anterior do mesmo dia em refresh=1 para calcular delta)
   const tCache = Date.now();
   const [config, cachedDoc] = await Promise.all([
     deps.store.getConfig(),
-    options.refresh ? Promise.resolve(null) : deps.store.getBriefingByDate(todayKey),
+    deps.store.getBriefingByDate(todayKey),
   ]);
   timingsMs.cacheLookup = Date.now() - tCache;
 
@@ -525,6 +526,11 @@ export async function generateOrGetBriefing(
     systemAlerts,
     failedSources,
   });
+
+  // 4.5. Intra-day delta when refresh=1 and an earlier briefing exists for today
+  if (options.refresh && cachedDoc) {
+    sections.mudancasDesdeUltimoAviso = computeIntraDayDelta(cachedDoc, sections, snapshot);
+  }
 
   // 5. AI redaction (strict 6s timeout, tries Groq -> Gemini -> OpenRouter)
   const tAi = Date.now();
