@@ -1491,6 +1491,20 @@
 
 /* ---- Scroll próprio por aba no PC ---- */
 @media (min-width: 901px) {
+  /* Aproveita o espaço superior ao lado do botão de menu (sobe o container no desktop) */
+  .shell-web .dock-page-puc {
+    padding: 10px 16px 84px;
+  }
+
+  .shell-web .dock-page-puc > .puc-page:not(.is-mobile) {
+    padding: 0 4px 12px;
+    gap: 12px;
+  }
+
+  .shell-web .dock-page-puc .puc-header {
+    margin-left: 48px;
+  }
+
   .puc-page:not(.is-mobile) .puc-course-list {
     max-height: 575px;
     overflow-y: auto;
