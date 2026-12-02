@@ -1,4 +1,5 @@
 import { classifyDeliveryStatus, formatSaoPauloDateTime, normalizeText } from './canvasUtils';
+import type { PublicRepoContextResult } from './pucPublicRepo';
 
 export type AssignmentKind = 'multi_part' | 'one_shot';
 
@@ -198,7 +199,17 @@ export interface TitleDivergenceResult {
 }
 
 export interface GenerationSourceRef {
-  kind: 'enunciado' | 'anexo' | 'visao_pdf' | 'pagina_curso' | 'arquivo_curso' | 'entrega_anterior' | 'meu_projeto' | 'licoes_professor' | 'enunciado_manual';
+  kind:
+    | 'enunciado'
+    | 'anexo'
+    | 'visao_pdf'
+    | 'repositorio_publico'
+    | 'pagina_curso'
+    | 'arquivo_curso'
+    | 'entrega_anterior'
+    | 'meu_projeto'
+    | 'licoes_professor'
+    | 'enunciado_manual';
   label: string;
   detail?: string;
 }
@@ -267,6 +278,7 @@ export interface BuildContextInput {
   courseName: string;
   assignment: AssignmentRecord;
   assignmentAttachments?: ExtractedAttachmentText[];
+  publicRepos?: PublicRepoContextResult[];
   manualStatement?: string | null;
   myProject?: string | null;
   coursePages?: ContextPageInput[];
@@ -1817,6 +1829,55 @@ export function buildDeliverableContext(input: BuildContextInput): BuiltDelivera
       label: `Leitura visual (Gemini Vision)`,
       detail: `${input.visionPagesUsed} página(s) renderizada(s)`,
     });
+  }
+
+  // 3b. Repositórios públicos do GitHub referenciados no enunciado/anexos/orientações
+  if (Array.isArray(input.publicRepos) && input.publicRepos.length > 0) {
+    const repoBlocks: string[] = [];
+    for (const repo of input.publicRepos) {
+      const repoLabel = repo.subpath
+        ? `${repo.owner}/${repo.repo}/${repo.subpath}`
+        : `${repo.owner}/${repo.repo}`;
+      if (repo.status === 'error') {
+        usedSources.push({
+          kind: 'repositorio_publico',
+          label: `GitHub: ${repoLabel}`,
+          detail: `Erro: ${repo.error || 'indisponível'}`,
+        });
+        repoBlocks.push(
+          `Repositório referenciado: ${repo.url}\nStatus: Não foi possível consultar (${repo.error || 'erro desconhecido'}).`
+        );
+        continue;
+      }
+
+      usedSources.push({
+        kind: 'repositorio_publico',
+        label: `GitHub: ${repoLabel}`,
+        detail: `${repo.files.length} arquivo(s) lido(s)`,
+      });
+
+      const lines: string[] = [
+        `Repositório público consultado: ${repo.url}`,
+        ...(repo.filesList.length > 0
+          ? [`Estrutura encontrada (${repo.filesList.length} item(ns)):\n${repo.filesList.map((p) => `- ${p}`).join('\n')}`]
+          : []),
+      ];
+
+      for (const f of repo.files) {
+        lines.push(`\n--- Arquivo: ${f.path} (${f.size} bytes${f.truncated ? ', truncado' : ''}) ---\n${f.content}`);
+      }
+
+      repoBlocks.push(lines.join('\n'));
+    }
+
+    if (repoBlocks.length > 0) {
+      sections.push(
+        wrapUntrustedData(
+          'REPOSITORIOS_PUBLICOS_GITHUB',
+          repoBlocks.join('\n\n====================================\n\n')
+        )
+      );
+    }
   }
 
   // 4. "Meu projeto" do curso (para perguntas do tipo "considerando o seu projeto")

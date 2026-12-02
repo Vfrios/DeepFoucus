@@ -1293,9 +1293,10 @@ export default function PucWorkAssistantModal({
                                   : 'Gerar entrega'}
                           </button>
                         </div>
-                        <input
-                          type="text"
-                          placeholder="Orientações extras opcionais (ex.: foco em arquitetura hexagonal, citar autor X)..."
+                        <textarea
+                          className="puc-instructions-textarea"
+                          rows={3}
+                          placeholder="Orientações extras opcionais (ex.: foco em arquitetura hexagonal, citar autor X, ou link de repositório público do GitHub)..."
                           value={customInstructions}
                           onChange={(e) => setCustomInstructions(e.target.value)}
                           disabled={generating || analyzing || !data.canGenerate}

@@ -61,6 +61,7 @@ import {
   sha256Text,
   testGithubConnection,
 } from '../lib/pucGithub';
+import { extractPublicGithubUrls, fetchPublicGithubContexts } from '../lib/pucPublicRepo';
 import { sanitizeSegment, verifyDownloadToken } from './pucDownload';
 import type { Db } from 'mongodb';
 
@@ -685,10 +686,24 @@ async function runAssistantGenerationJob(params: RunAssistantGenerationParams): 
       requestedStudentName || existingDeliverable?.student_name || tokenAuth.doc?.canvas_user_name || ''
     ).trim();
 
+    const repoTextSources = [
+      typeof assignment.description === 'string' ? assignment.description : '',
+      ...assignmentAttachments.map((a) => a.text),
+      manualStatement,
+      customInstructions,
+      typeof course?.my_project === 'string' ? course.my_project : '',
+    ];
+    let publicRepos = [] as Awaited<ReturnType<typeof fetchPublicGithubContexts>>;
+    if (extractPublicGithubUrls(repoTextSources).length > 0) {
+      await updateAssistantJobStage(db, jobId, 'Consultando repositórios públicos do GitHub...');
+      publicRepos = await fetchPublicGithubContexts(repoTextSources);
+    }
+
     const builtContext = buildDeliverableContext({
       courseName: String(course?.name || assignment.course_name || ''),
       assignment: assignment as unknown as AssignmentRecord,
       assignmentAttachments,
+      publicRepos,
       manualStatement: manualStatement || null,
       myProject: typeof course?.my_project === 'string' ? course.my_project : null,
       coursePages: coursePages.map((p) => ({

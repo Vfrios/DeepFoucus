@@ -48,6 +48,7 @@ import {
   resolveCourseAcronym,
   sha256Text,
 } from './pucGithub';
+import { extractPublicGithubUrls, fetchPublicGithubContexts } from './pucPublicRepo';
 
 const AGENT_CONFIG_DOC_ID = 'puc_agent' as const;
 const DEFAULT_JOB_TIMEOUT_MS = Math.max(
@@ -934,10 +935,27 @@ async function executeSingleAgentJob(db: Db, job: PucJobDoc): Promise<void> {
     : [];
   const studentName = String(tokenAuth.doc?.canvas_user_name || 'Aluno PUC Minas').trim();
 
+  const repoTextSources = [
+    typeof assignment.description === 'string' ? assignment.description : '',
+    ...assignmentAttachments.map((a) => a.text),
+    typeof course.my_project === 'string' ? course.my_project : '',
+  ];
+  let publicRepos = [] as Awaited<ReturnType<typeof fetchPublicGithubContexts>>;
+  if (extractPublicGithubUrls(repoTextSources).length > 0) {
+    await updateJobProgress(db, jobId, 'Consultando repositórios públicos do GitHub...', 45);
+    publicRepos = await withTimeout(
+      fetchPublicGithubContexts(repoTextSources),
+      Math.min(35_000, timeoutMs),
+      'consulta de repositório público no GitHub'
+    ).catch(() => []);
+    assertNotCancelled(jobId);
+  }
+
   const builtContext = buildDeliverableContext({
     courseName: String(course.name || assignment.course_name || ''),
     assignment: assignment as unknown as AssignmentRecord,
     assignmentAttachments,
+    publicRepos,
     myProject: typeof course.my_project === 'string' ? course.my_project : null,
     coursePages: coursePages.map((p) => ({
       title: String(p.title || ''),

@@ -35,6 +35,10 @@ import {
   generateDeliverablePdfBuffer,
   generateHandwrittenPrintHtml,
 } from '../backend/src/lib/pucAssistantPdf';
+import {
+  extractPublicGithubUrls,
+  fetchPublicGithubContexts,
+} from '../backend/src/lib/pucPublicRepo';
 
 test('1. Montagem do contexto: sanitiza HTML, ranqueia materiais relevantes, aplica anti prompt-injection e inclui lições', () => {
   const assignment: AssignmentRecord = {
@@ -665,4 +669,74 @@ test('11. Ciclo de status (validada -> entrega_gerada só após commit), prontas
   });
   assert.equal(gate.allowed, false);
   assert.equal(gate.state, 'bloqueada');
+});
+
+test('12. Repositórios públicos GitHub: extrai URLs (tree/blob/repo), consulta arquivos e inclui no contexto da IA', async () => {
+  const urls = extractPublicGithubUrls([
+    'Resolva com base em https://github.com/prof-puc/poo-exercicios/tree/main/Polimorfismo/01_FormasGeometricas.',
+    'Ignorar https://github.com/settings/tokens e https://github.com/prof-puc/poo-exercicios/issues/1',
+  ]);
+
+  assert.equal(urls.length, 1);
+  assert.equal(urls[0].owner, 'prof-puc');
+  assert.equal(urls[0].repo, 'poo-exercicios');
+  assert.equal(urls[0].kind, 'tree');
+  assert.equal(urls[0].ref, 'main');
+  assert.equal(urls[0].subpath, 'Polimorfismo/01_FormasGeometricas');
+
+  const mockFetch = (async (input: string | URL) => {
+    const urlStr = String(input);
+    if (urlStr.includes('/contents/Polimorfismo/01_FormasGeometricas')) {
+      return new Response(
+        JSON.stringify([
+          {
+            type: 'file',
+            name: 'Forma.java',
+            path: 'Polimorfismo/01_FormasGeometricas/Forma.java',
+            size: 120,
+            download_url: 'https://raw.githubusercontent.com/prof-puc/poo-exercicios/main/Polimorfismo/01_FormasGeometricas/Forma.java',
+          },
+          {
+            type: 'dir',
+            name: 'node_modules',
+            path: 'Polimorfismo/01_FormasGeometricas/node_modules',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.includes('Forma.java')) {
+      return new Response('public abstract class Forma { public abstract double calcularArea(); }', {
+        status: 200,
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const repos = await fetchPublicGithubContexts(
+    ['Veja https://github.com/prof-puc/poo-exercicios/tree/main/Polimorfismo/01_FormasGeometricas'],
+    { fetchImpl: mockFetch }
+  );
+
+  assert.equal(repos.length, 1);
+  assert.equal(repos[0].status, 'ok');
+  assert.equal(repos[0].files.length, 1);
+  assert.equal(repos[0].files[0].path, 'Polimorfismo/01_FormasGeometricas/Forma.java');
+  assert.ok(repos[0].files[0].content.includes('abstract class Forma'));
+
+  const ctx = buildDeliverableContext({
+    courseName: 'Programação Modular',
+    assignment: {
+      canvas_id: 16,
+      course_id: 99,
+      name: '16 - Exercício semanal 16',
+      description: 'Use o repositório https://github.com/prof-puc/poo-exercicios/tree/main/Polimorfismo/01_FormasGeometricas',
+      submission_types: ['none'],
+    },
+    publicRepos: repos,
+  });
+
+  assert.ok(ctx.promptDataBlock.includes('<DADOS_NAO_CONFIAVEIS fonte="REPOSITORIOS_PUBLICOS_GITHUB">'));
+  assert.ok(ctx.promptDataBlock.includes('abstract class Forma'));
+  assert.ok(ctx.usedSources.some((s) => s.kind === 'repositorio_publico'));
 });
