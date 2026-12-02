@@ -21,14 +21,14 @@ html.is-mobile-shell body {
 .shell-mobile {
   height: auto !important;
   min-height: 100dvh;
-  overflow-y: auto !important;
+  overflow-y: visible !important;
   overflow-x: hidden;
   position: relative;
 }
 
 .shell-mobile .shell-content {
   flex: none;
-  min-height: 100dvh;
+  min-height: 0;
   overflow: visible;
 }
 
@@ -36,7 +36,11 @@ html.is-mobile-shell body {
   position: relative;
   inset: auto;
   overflow-x: hidden;
-  padding-bottom: calc(env(safe-area-inset-bottom) + 132px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 88px);
+}
+
+.shell-mobile .dock-page > .page {
+  min-height: 0;
 }
 
 .shell-content {

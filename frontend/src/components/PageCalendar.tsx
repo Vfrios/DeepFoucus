@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Task, Tipo, useTasks } from '../hooks/useTasks';
 import { useCalendar } from '../hooks/useCalendar';
 import { useGoogleCalendars } from '../hooks/useGoogleCalendars';
@@ -66,12 +66,16 @@ function DayBlock({
   subtitulo,
   itens,
   destaque,
+  isMobile,
 }: {
   titulo: string;
   subtitulo: string;
   itens: Task[];
   destaque: boolean;
+  isMobile: boolean;
 }) {
+  const timelineRef = useRef<HTMLDivElement | null>(null);
+  const hasAutoScrolledRef = useRef(false);
   const allDayItems = itens.filter((task) => task.allDay);
   const positionedItems = itens.flatMap((task) => {
     if (!task.inicio || task.allDay) return [];
@@ -91,6 +95,23 @@ function DayBlock({
       height: Math.max(34, Math.min((endMinutes - startMinutes) / 2, 720 - startMinutes / 2)),
     }];
   });
+
+  useEffect(() => {
+    if (!isMobile || hasAutoScrolledRef.current) return;
+    const el = timelineRef.current;
+    if (!el) return;
+    let targetPx = 7 * 30; // 07:00 padrão
+    if (destaque) {
+      const now = new Date();
+      const nowMinutes = now.getHours() * 60 + now.getMinutes();
+      targetPx = Math.max(0, nowMinutes / 2 - 45);
+    } else if (positionedItems.length > 0) {
+      const firstTop = Math.min(...positionedItems.map((i) => i.top));
+      targetPx = Math.max(0, firstTop - 30);
+    }
+    el.scrollTop = targetPx;
+    hasAutoScrolledRef.current = true;
+  }, [isMobile, destaque, positionedItems]);
 
   return (
     <section className={`cal-day${destaque ? ' today' : ''}`}>
@@ -120,7 +141,7 @@ function DayBlock({
           ))}
         </div>
       </div>
-      <div className="cal-timeline" role="list" aria-label={`Agenda ${titulo.toLowerCase()}`}>
+      <div className="cal-timeline" ref={timelineRef} role="list" aria-label={`Agenda ${titulo.toLowerCase()}`}>
         <div className="cal-timeline-canvas">
           {Array.from({ length: 24 }, (_, hour) => (
             <span className="cal-hour-label" key={hour} style={{ top: `${hour * 30}px` }}>
@@ -339,12 +360,14 @@ function CurrentCalendarView() {
           subtitulo={hojeLabel}
           itens={hoje}
           destaque
+          isMobile={view === 'mobile'}
         />
         <DayBlock
           titulo="Amanhã"
           subtitulo={amanhaLabel}
           itens={amanha}
           destaque={false}
+          isMobile={view === 'mobile'}
         />
       </div>
 

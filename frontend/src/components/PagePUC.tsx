@@ -423,6 +423,7 @@ export default function PagePUC() {
   const [showHidden, setShowHidden] = useState(false);
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
   const [mobileShowCourses, setMobileShowCourses] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'resumo' | 'materias' | 'avisos'>('resumo');
   const [togglingCourseId, setTogglingCourseId] = useState<number | null>(null);
   const [editingAliasCourseId, setEditingAliasCourseId] = useState<number | null>(null);
   const [aliasInput, setAliasInput] = useState('');
@@ -1850,149 +1851,281 @@ export default function PagePUC() {
       {loadingInit ? (
         <div className="puc-state">Carregando dados da PUC...</div>
       ) : isMobile && !mobileShowCourses ? (
-        /* ---- SHELL MOBILE: Resumo Compacto (somente pendentes/atrasados + avisos) ---- */
+        /* ---- SHELL MOBILE: Navegação 3 abas + Bento Grid + Grid 2 colunas de Matérias ---- */
         <div className="puc-mobile-summary">
-          <div className="puc-mobile-switch">
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => setMobileShowCourses(true)}
-            >
-              Ver cursos, notas e arquivos ({courses.filter((c) => !c.hidden).length})
-            </button>
-          </div>
+          {(() => {
+            const visibleCoursesCount = courses.filter((c) => !c.hidden).length;
+            const overdueCount = upcomingWorkAssignments.filter((a) => a.deliveryStatus === 'atrasado').length;
+            const pendingCount = upcomingWorkAssignments.filter((a) => a.deliveryStatus !== 'atrasado').length;
+            const readyCount = upcomingWorkAssignments.filter((a) => a.readyToSubmit).length;
+            const unreadCount = upcoming.announcements.filter((a) => !a.read).length;
 
-          {/* Mobile compacto: projetos multi-parte (status das partes + abrir entrega) */}
-          {allProjects.length > 0 && (
-            <section className="puc-card">
-              <h2 className="puc-section-title">Projetos multi-parte</h2>
-              <ul className="puc-list">
-                {allProjects.map((proj) => (
-                  <li key={proj.projectId} className="puc-list-item">
-                    <div className="puc-item-head">
-                      <span className="puc-course-chip">{proj.courseName}</span>
-                      <span className="puc-muted">{proj.parts.length} partes</span>
-                    </div>
-                    <strong className="puc-item-title">{proj.title}</strong>
-                    <div className="puc-assignment-actions">
-                      {proj.parts.map((part) => (
-                        <button
-                          key={part.assignmentId}
-                          type="button"
-                          className="puc-suggestion-chip"
-                          onClick={() =>
-                            setAssistantTarget({ courseId: proj.courseId, assignmentId: part.assignmentId })
-                          }
-                        >
-                          P{part.order}: {part.timelineLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <section className="puc-card">
-            <h2 className="puc-section-title">Pendentes e atrasados</h2>
-            {upcomingWorkAssignments.length === 0 ? (
-              <p className="puc-empty">Nenhuma entrega pendente ou atrasada.</p>
-            ) : (
-              <ul className="puc-list">
-                {upcomingWorkAssignments.map((a) => {
-                  const badge = statusBadgeInfo(a.deliveryStatus, a.score, a.pointsPossible, a.grade);
-                  const delivBadge = a.deliverableStatus ? getDeliverableBadge(a.deliverableStatus) : null;
-                  const courseObj = courses.find((c) => c.id === a.courseId);
-                  const showAssistant = courseObj?.aiAllowed !== false || Boolean(a.deliverableStatus);
-                  return (
-                    <li
-                      key={`${a.courseId}-${a.id}`}
-                      className={`puc-list-item is-clickable${a.readyToSubmit ? ' puc-ready-to-submit' : ''}`}
-                      onClick={() => setOpenAssignment(a)}
-                    >
-                      <div className="puc-item-head">
-                        <span className="puc-course-chip">{a.courseName}</span>
-                        <div className="puc-assignment-actions">
-                          {delivBadge && (
-                            <span className={`puc-badge tone-${delivBadge.tone}`}>{delivBadge.label}</span>
-                          )}
-                          {a.readyToSubmit && (
-                            <span className="puc-badge tone-accent">Pronto para enviar</span>
-                          )}
-                          <span className={`puc-badge tone-${badge.tone}`}>{badge.label}</span>
-                        </div>
-                      </div>
-                      <strong className="puc-item-title">{a.name}</strong>
-                      <div className="puc-item-meta">
-                        <span>Prazo: {formatSaoPauloDateTime(a.dueAt)}</span>
-                        {showAssistant && (
-                          <button
-                            type="button"
-                            className="puc-hide-btn"
-                            style={{ marginLeft: 'auto' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setAssistantTarget({ courseId: a.courseId, assignmentId: a.id });
-                            }}
-                          >
-                            Assistente
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          <section className="puc-card">
-            <h2 className="puc-section-title">Avisos recentes</h2>
-            {upcoming.announcements.length === 0 ? (
-              <p className="puc-empty">Nenhum aviso recente.</p>
-            ) : (
-              <ul className="puc-list">
-                {upcoming.announcements.slice(0, 8).map((a) => (
-                  <li
-                    key={`${a.courseId}-${a.id}`}
-                    className={`puc-list-item is-clickable${!a.read ? ' is-unread' : ''}`}
-                    onClick={() => handleOpenAnnouncement(a)}
+            return (
+              <>
+                <nav className="puc-mobile-tabs" role="tablist" aria-label="Navegação PUC Mobile">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mobileTab === 'resumo'}
+                    className={`puc-mobile-tab${mobileTab === 'resumo' ? ' is-active' : ''}`}
+                    onClick={() => setMobileTab('resumo')}
                   >
-                    <div className="puc-item-head">
-                      <span className="puc-course-chip">{a.courseName}</span>
-                      <span className="puc-muted">
-                        {!a.read ? '● Novo · ' : ''}
-                        {formatSaoPauloDateTime(a.postedAt)}
-                      </span>
-                    </div>
-                    <strong className="puc-item-title">{a.title}</strong>
-                    {a.message && (
-                      <p className="puc-announcement-preview">
-                        {stripHtml(a.message).slice(0, 160)}
-                        {stripHtml(a.message).length > 160 ? '…' : ''}
-                      </p>
+                    <span>Resumo</span>
+                    {upcomingWorkAssignments.length > 0 && (
+                      <em className="puc-mobile-tab-badge">{upcomingWorkAssignments.length}</em>
                     )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mobileTab === 'materias'}
+                    className={`puc-mobile-tab${mobileTab === 'materias' ? ' is-active' : ''}`}
+                    onClick={() => setMobileTab('materias')}
+                  >
+                    <span>Matérias</span>
+                    <em className="puc-mobile-tab-badge">{visibleCoursesCount}</em>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mobileTab === 'avisos'}
+                    className={`puc-mobile-tab${mobileTab === 'avisos' ? ' is-active' : ''}`}
+                    onClick={() => setMobileTab('avisos')}
+                  >
+                    <span>Avisos</span>
+                    {unreadCount > 0 && (
+                      <em className="puc-mobile-tab-badge is-accent">{unreadCount}</em>
+                    )}
+                  </button>
+                </nav>
+
+                {mobileTab === 'resumo' && (
+                  <>
+                    <div className="puc-mobile-bento" aria-label="Resumo rápido da PUC">
+                      <div className={`puc-bento-tile${overdueCount > 0 ? ' tone-danger' : ''}`}>
+                        <span className="puc-bento-label">Atrasadas</span>
+                        <strong className="puc-bento-value">{overdueCount}</strong>
+                      </div>
+                      <div className={`puc-bento-tile${pendingCount > 0 ? ' tone-warn' : ''}`}>
+                        <span className="puc-bento-label">Pendentes</span>
+                        <strong className="puc-bento-value">{pendingCount}</strong>
+                      </div>
+                      <div className={`puc-bento-tile${readyCount > 0 ? ' tone-accent' : ''}`}>
+                        <span className="puc-bento-label">Prontas</span>
+                        <strong className="puc-bento-value">{readyCount}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className={`puc-bento-tile is-interactive${unreadCount > 0 ? ' tone-info' : ''}`}
+                        onClick={() => setMobileTab('avisos')}
+                      >
+                        <span className="puc-bento-label">Avisos novos</span>
+                        <strong className="puc-bento-value">{unreadCount}</strong>
+                      </button>
+                    </div>
+
+                    {allProjects.length > 0 && (
+                      <section className="puc-card">
+                        <h2 className="puc-section-title">Projetos multi-parte</h2>
+                        <ul className="puc-list">
+                          {allProjects.map((proj) => (
+                            <li key={proj.projectId} className="puc-list-item">
+                              <div className="puc-item-head">
+                                <span className="puc-course-chip">{proj.courseName}</span>
+                                <span className="puc-muted">{proj.parts.length} partes</span>
+                              </div>
+                              <strong className="puc-item-title">{proj.title}</strong>
+                              <div className="puc-assignment-actions">
+                                {proj.parts.map((part) => (
+                                  <button
+                                    key={part.assignmentId}
+                                    type="button"
+                                    className="puc-suggestion-chip"
+                                    onClick={() =>
+                                      setAssistantTarget({ courseId: proj.courseId, assignmentId: part.assignmentId })
+                                    }
+                                  >
+                                    P{part.order}: {part.timelineLabel}
+                                  </button>
+                                ))}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+
+                    <section className="puc-card">
+                      <h2 className="puc-section-title">Pendentes e atrasados</h2>
+                      {upcomingWorkAssignments.length === 0 ? (
+                        <p className="puc-empty">Nenhuma entrega pendente ou atrasada.</p>
+                      ) : (
+                        <ul className="puc-list">
+                          {upcomingWorkAssignments.map((a) => {
+                            const badge = statusBadgeInfo(a.deliveryStatus, a.score, a.pointsPossible, a.grade);
+                            const delivBadge = a.deliverableStatus ? getDeliverableBadge(a.deliverableStatus) : null;
+                            const courseObj = courses.find((c) => c.id === a.courseId);
+                            const showAssistant = courseObj?.aiAllowed !== false || Boolean(a.deliverableStatus);
+                            return (
+                              <li
+                                key={`${a.courseId}-${a.id}`}
+                                className={`puc-list-item is-clickable puc-mobile-work-card tone-border-${badge.tone}${a.readyToSubmit ? ' puc-ready-to-submit' : ''}`}
+                                onClick={() => setOpenAssignment(a)}
+                              >
+                                <div className="puc-item-head">
+                                  <span className="puc-course-chip">{a.courseName}</span>
+                                  <div className="puc-assignment-actions">
+                                    {delivBadge && (
+                                      <span className={`puc-badge tone-${delivBadge.tone}`}>{delivBadge.label}</span>
+                                    )}
+                                    {a.readyToSubmit && (
+                                      <span className="puc-badge tone-accent">Pronto</span>
+                                    )}
+                                    <span className={`puc-badge tone-${badge.tone}`}>{badge.label}</span>
+                                  </div>
+                                </div>
+                                <strong className="puc-item-title">{a.name}</strong>
+                                <div className="puc-item-meta">
+                                  <span>Prazo: {formatSaoPauloDateTime(a.dueAt)}</span>
+                                  {showAssistant && (
+                                    <button
+                                      type="button"
+                                      className="puc-hide-btn"
+                                      style={{ marginLeft: 'auto' }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setAssistantTarget({ courseId: a.courseId, assignmentId: a.id });
+                                      }}
+                                    >
+                                      Assistente
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </section>
+                  </>
+                )}
+
+                {mobileTab === 'materias' && (
+                  <div className="puc-mobile-courses-wrap">
+                    {hiddenCount > 0 && (
+                      <div className="puc-courses-toolbar">
+                        <label className="puc-hidden-toggle">
+                          <input
+                            type="checkbox"
+                            checked={showHidden}
+                            onChange={(e) => setShowHidden(e.target.checked)}
+                          />
+                          <span>Mostrar ocultos ({hiddenCount})</span>
+                        </label>
+                      </div>
+                    )}
+                    {groupedCourses.length === 0 ? (
+                      <div className="puc-state">
+                        {courses.length === 0
+                          ? 'Nenhum curso encontrado. Salve o token e clique em "Sincronizar agora".'
+                          : 'Todos os cursos estão ocultos.'}
+                      </div>
+                    ) : (
+                      groupedCourses.map(([termName, termCourses]) => (
+                        <section key={termName} className="puc-mobile-term-section">
+                          <h2 className="puc-term-title">{termName}</h2>
+                          <div className="puc-mobile-courses-grid">
+                            {termCourses.map((course) => {
+                              const allAliases =
+                                course.aliases && course.aliases.length > 0
+                                  ? course.aliases
+                                  : course.autoAliases || [];
+                              const shortCode = allAliases[0] || course.name.split(/\s+-\s+/)[0].slice(0, 12);
+                              return (
+                                <button
+                                  key={course.id}
+                                  type="button"
+                                  className={`puc-mobile-course-tile${course.id === selectedCourseId ? ' is-selected' : ''}${course.hidden ? ' is-hidden' : ''}`}
+                                  onClick={() => {
+                                    setSelectedCourseId(course.id);
+                                    setOpenPage(null);
+                                    setMobileShowCourses(true);
+                                  }}
+                                >
+                                  <div className="puc-mobile-course-tile-head">
+                                    <span className="puc-mobile-course-code">{shortCode}</span>
+                                    <span className="puc-mobile-course-chevron" aria-hidden="true">›</span>
+                                  </div>
+                                  <strong className="puc-mobile-course-title">{course.name}</strong>
+                                  <div className="puc-mobile-course-pills">
+                                    <span>{course.assignmentsCount} trab</span>
+                                    <span>{course.filesCount} arq</span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {mobileTab === 'avisos' && (
+                  <section className="puc-card">
+                    <h2 className="puc-section-title">Avisos recentes</h2>
+                    {upcoming.announcements.length === 0 ? (
+                      <p className="puc-empty">Nenhum aviso recente.</p>
+                    ) : (
+                      <ul className="puc-list">
+                        {upcoming.announcements.slice(0, 12).map((a) => (
+                          <li
+                            key={`${a.courseId}-${a.id}`}
+                            className={`puc-list-item is-clickable${!a.read ? ' is-unread' : ''}`}
+                            onClick={() => handleOpenAnnouncement(a)}
+                          >
+                            <div className="puc-item-head">
+                              <span className="puc-course-chip">{a.courseName}</span>
+                              <span className="puc-muted">
+                                {!a.read ? '● Novo · ' : ''}
+                                {formatSaoPauloDateTime(a.postedAt)}
+                              </span>
+                            </div>
+                            <strong className="puc-item-title">{a.title}</strong>
+                            {a.message && (
+                              <p className="puc-announcement-preview">
+                                {stripHtml(a.message).slice(0, 160)}
+                                {stripHtml(a.message).length > 160 ? '…' : ''}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </>
+            );
+          })()}
         </div>
       ) : (
-        /* ---- SHELL WEB / TABLET (ou Mobile expandido): Versão Completa ---- */
-        <div className="puc-layout">
+        /* ---- SHELL WEB / TABLET (ou Mobile no detalhe da matéria): Versão Completa ---- */
+        <div className={`puc-layout${isMobile ? ' is-mobile-detail' : ''}`}>
           {isMobile && (
             <button
               type="button"
               className="btn ghost puc-mobile-back"
-              onClick={() => setMobileShowCourses(false)}
+              onClick={() => {
+                setMobileShowCourses(false);
+                setMobileTab('materias');
+              }}
             >
-              ← Voltar ao resumo (prazos e avisos)
+              ← Todas as matérias
             </button>
           )}
 
-          {/* Coluna Esquerda: Cursos agrupados por semestre */}
+          {/* Coluna Esquerda: Cursos agrupados por semestre (oculta no mobile quando detalhe aberto) */}
+          {!isMobile && (
           <aside className="puc-courses-col">
             {hiddenCount > 0 && (
               <div className="puc-courses-toolbar">
@@ -2120,6 +2253,7 @@ export default function PagePUC() {
               ))
             )}
           </aside>
+          )}
 
           {/* Coluna Direita: Detalhes do Curso */}
           <section className="puc-detail-col">

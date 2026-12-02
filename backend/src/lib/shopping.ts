@@ -247,9 +247,120 @@ export function validateRecipe(value: unknown, prato: string): Omit<Recipe, '_id
   return { prato, ingredientesDisponiveis, ingredientesFaltantes, instrucoes };
 }
 
+const ALWAYS_SKIP_MARKET_KEYS = new Set(['agua', 'gelo']);
+const BASIC_SEASONING_KEYS = new Set([
+  'sal',
+  'sal refinado',
+  'sal grosso',
+  'pimenta do reino',
+  'pimenta',
+  'pimenta preta',
+  'pimenta branca',
+]);
+
+const CULINARY_MEASURE_RE =
+  /\b(colher(?:es)?(?:\s+de\s+(?:sopa|cha|sobremesa|cafe))?|xicara(?:s)?|pitada(?:s)?|fio(?:s)?|a\s+gosto|gota(?:s)?|ramo(?:s)?|folha(?:s)?|fatia(?:s)?|pedaco(?:s)?|punhado(?:s)?)\b/i;
+
+const BOTTLE_ITEMS_RE = /\b(oleo|azeite|vinagre|shoyu|molho\s+ingles)\b/i;
+const FLASK_ITEMS_RE = /\b(ketchup|catchup|mostarda|maionese|barbecue|molho\s+de\s+pimenta)\b/i;
+const BOX_ITEMS_RE = /\b(creme\s+de\s+leite|leite\s+de\s+coco)\b/i;
+const CAN_ITEMS_RE = /\b(leite\s+condensado|milho\s+verde|ervilha|atum|sardinha)\b/i;
+const SACHET_ITEMS_RE = /\b(molho\s+de\s+tomate|extrato\s+de\s+tomate|polpa\s+de\s+tomate)\b/i;
+
+function cleanMarketItemName(raw: string): string {
+  // Remove parênteses explicativos de preparo/corte (ex.: "(fatiados)", "(filé ou alcatra)")
+  let cleaned = raw
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(picad[oa]s?|fatiad[oa]s?|ralad[oa]s?|cortad[oa]s?|triturad[oa]s?|amassad[oa]s?|em\s+cubos?|em\s+rodelas?|em\s+tiras?|a\s+gosto)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[,;:-]+$/g, '')
+    .trim();
+
+  // "óleo ou azeite" -> "Óleo" (pega primeira opção limpa)
+  if (/\s+ou\s+/i.test(cleaned)) {
+    cleaned = cleaned.split(/\s+ou\s+/i)[0].trim();
+  }
+
+  if (!cleaned) cleaned = raw.trim();
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export interface MarketCartIngredient {
+  item: string;
+  quantidade: string;
+  quantidadeNoCarrinho: number;
+}
+
+/**
+ * Converte um ingrediente faltante de receita (ex.: "ketchup — 2 colheres de sopa", "alho picado — 2 dentes",
+ * "sal — a gosto") em um item realista de supermercado para o carrinho.
+ * Retorna null para itens triviais que não devem ser comprados para uma receita (ex.: água, sal/pimenta a gosto).
+ */
+export function normalizeRecipeMissingForCart(ingredient: RecipeIngredient): MarketCartIngredient | null {
+  const cleanName = cleanMarketItemName(ingredient.item);
+  const nameKey = ingredientKey(cleanName).replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+  const rawQty = String(ingredient.quantidade || '').trim();
+  const qtyNorm = ingredientKey(rawQty).replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+
+  if (!nameKey || ALWAYS_SKIP_MARKET_KEYS.has(nameKey)) return null;
+
+  // Temperos básicos pedidos em quantidade trivial ("a gosto", "pitada", "colher") não entram no carrinho
+  if (BASIC_SEASONING_KEYS.has(nameKey) && (!qtyNorm || CULINARY_MEASURE_RE.test(qtyNorm))) {
+    return null;
+  }
+
+  // Condimentos e líquidos comprados em embalagem fechada (nunca "2 colheres" no mercado)
+  if (FLASK_ITEMS_RE.test(nameKey)) {
+    return { item: cleanName, quantidade: '1 frasco', quantidadeNoCarrinho: 1 };
+  }
+  if (BOTTLE_ITEMS_RE.test(nameKey)) {
+    return { item: cleanName, quantidade: '1 garrafa', quantidadeNoCarrinho: 1 };
+  }
+  if (BOX_ITEMS_RE.test(nameKey)) {
+    return { item: cleanName, quantidade: '1 caixinha', quantidadeNoCarrinho: 1 };
+  }
+  if (CAN_ITEMS_RE.test(nameKey)) {
+    return { item: cleanName, quantidade: '1 lata', quantidadeNoCarrinho: 1 };
+  }
+  if (SACHET_ITEMS_RE.test(nameKey)) {
+    return { item: cleanName, quantidade: '1 sachê', quantidadeNoCarrinho: 1 };
+  }
+
+  // Alho em dentes -> 1 cabeça de alho
+  if (nameKey === 'alho' && /\bdentes?\b/i.test(qtyNorm)) {
+    return { item: 'Alho', quantidade: '1 cabeça', quantidadeNoCarrinho: 1 };
+  }
+
+  // Medidas culinárias ("colher de sopa", "xícara", "pitada", "a gosto", etc.) -> 1 unidade de compra
+  if (!qtyNorm || CULINARY_MEASURE_RE.test(qtyNorm)) {
+    return { item: cleanName, quantidade: '1 unidade', quantidadeNoCarrinho: 1 };
+  }
+
+  // Pesos e volumes reais de mercado (ex.: 500g, 100g, 1 kg, 500ml, 1 L) -> 1 compra daquele peso/volume
+  const weightOrVolume = rawQty.match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas?|ml|l|litros?)\b/i);
+  if (weightOrVolume) {
+    const unit = weightOrVolume[2].toLowerCase();
+    const compactUnit = unit.startsWith('grama') || unit === 'gr' ? 'g' : unit.startsWith('litro') ? 'L' : unit;
+    return {
+      item: cleanName,
+      quantidade: `${weightOrVolume[1]}${compactUnit === 'kg' || compactUnit === 'L' ? ` ${compactUnit}` : compactUnit}`,
+      quantidadeNoCarrinho: 1,
+    };
+  }
+
+  // Unidades inteiras explícitas (ex.: "1 unidade", "2 unidades", "3")
+  const countMatch = rawQty.match(/^(\d+)/);
+  const count = countMatch ? Math.max(1, Math.min(20, Number.parseInt(countMatch[1], 10))) : 1;
+  return {
+    item: cleanName,
+    quantidade: count === 1 ? '1 unidade' : `${count} unidades`,
+    quantidadeNoCarrinho: count,
+  };
+}
+
 export async function generateRecipe(prato: string, pantry: ShoppingItem[]): Promise<Omit<Recipe, '_id' | 'criadoEm'>> {
   const response = await callAI(
-    'Você é um assistente culinário. Retorne APENAS JSON estrito, sem markdown, exatamente no formato {"ingredientesDisponiveis":[{"item":"...","quantidade":"..."}],"ingredientesFaltantes":[{"item":"...","quantidade":"..."}],"instrucoes":["..."]}. Considere disponíveis somente os itens informados na dispensa. Não inclua um mesmo ingrediente nas duas listas. As instruções devem ser curtas, seguras e em português do Brasil.',
+    'Você é um assistente culinário. Retorne APENAS JSON estrito, sem markdown, exatamente no formato {"ingredientesDisponiveis":[{"item":"...","quantidade":"..."}],"ingredientesFaltantes":[{"item":"...","quantidade":"..."}],"instrucoes":["..."]}. Considere disponíveis somente os itens informados na dispensa. Não inclua um mesmo ingrediente nas duas listas. Não inclua água em ingredientesFaltantes. As instruções devem ser curtas, seguras e em português do Brasil.',
     JSON.stringify({ pedido: `O usuário quer fazer ${prato}.`, dispensa: pantry.map(({ item, quantidade }) => ({ item, quantidade })) }),
     { temperature: 0.2, maxTokens: 1400 }
   );

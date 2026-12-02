@@ -13,6 +13,7 @@ import {
   ingredientKey,
   isItemInCarrinho,
   isItemInDispensa,
+  normalizeRecipeMissingForCart,
   parseQuantityNumber,
   Recipe,
   ShoppingItem,
@@ -369,11 +370,18 @@ r.post('/recipe', async (req, res, next) => {
       pantryItem.naDispensa = emCasaRestante > 0;
     }
 
+    let itensAdicionados = 0;
     if (recipe.ingredientesFaltantes.length) {
-      for (const { item, quantidade } of recipe.ingredientesFaltantes) {
-        const key = ingredientKey(item);
+      const seenCartKeys = new Set<string>();
+      for (const missing of recipe.ingredientesFaltantes) {
+        const marketItem = normalizeRecipeMissingForCart(missing);
+        if (!marketItem) continue;
+        const key = ingredientKey(marketItem.item);
+        if (seenCartKeys.has(key)) continue;
+        seenCartKeys.add(key);
+
         const existing = allItems.find((entry) => ingredientKey(entry.item) === key);
-        const addedQty = parseQuantityNumber(quantidade, 1);
+        const addedQty = marketItem.quantidadeNoCarrinho;
         if (existing && existing._id) {
           const nextNoCarrinho = getQuantidadeNoCarrinho(existing) + addedQty;
           await collection.updateOne(
@@ -382,7 +390,7 @@ r.post('/recipe', async (req, res, next) => {
               $set: {
                 quantidadeNoCarrinho: nextNoCarrinho,
                 status: 'carrinho',
-                quantidade: String(nextNoCarrinho),
+                quantidade: nextNoCarrinho === 1 ? marketItem.quantidade : String(nextNoCarrinho),
                 naDispensa: getQuantidadeEmCasa(existing) > 0,
               },
             }
@@ -390,9 +398,9 @@ r.post('/recipe', async (req, res, next) => {
           existing.quantidadeNoCarrinho = nextNoCarrinho;
         } else {
           await collection.insertOne({
-            item,
-            emoji: getItemEmoji(item),
-            quantidade,
+            item: marketItem.item,
+            emoji: getItemEmoji(marketItem.item),
+            quantidade: marketItem.quantidade,
             status: 'carrinho',
             quantidadeEmCasa: 0,
             quantidadeNoCarrinho: addedQty,
@@ -400,10 +408,11 @@ r.post('/recipe', async (req, res, next) => {
             criadoEm,
           });
         }
+        itensAdicionados += 1;
       }
     }
     notifyAndroid('RELOAD_SHOPPING');
-    res.status(201).json({ ...recipe, _id: String(recipeResult.insertedId), criadoEm, itensAdicionados: recipe.ingredientesFaltantes.length });
+    res.status(201).json({ ...recipe, _id: String(recipeResult.insertedId), criadoEm, itensAdicionados });
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('recipe_invalid_')) { res.status(502).json({ error: 'resposta_inválida_da_ia' }); return; }
     console.error('[shopping] recipe generation failed:', error instanceof Error ? error.message : String(error));

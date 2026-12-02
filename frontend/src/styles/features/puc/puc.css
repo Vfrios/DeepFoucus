@@ -1756,7 +1756,7 @@
 .puc-page.is-mobile {
   height: auto;
   overflow: visible;
-  padding: 10px 12px calc(92px + env(safe-area-inset-bottom));
+  padding: 10px 12px 12px;
   gap: 12px;
   max-width: 100%;
   box-sizing: border-box;
@@ -1896,12 +1896,270 @@
   min-height: 42px;
 }
 
-/* Cards, Resumo Mobile e Lista de Cursos */
+/* Cards, Resumo Mobile e Novo Grid Mobile (exclusivo .is-mobile) */
 .puc-page.is-mobile .puc-card,
 .puc-page.is-mobile .puc-courses-col,
 .puc-page.is-mobile .puc-detail-col {
   padding: 12px;
-  border-radius: 12px;
+  border-radius: 14px;
+  gap: 10px;
+}
+
+.puc-page.is-mobile .puc-mobile-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Segmented Control de 3 abas no mobile */
+.puc-page.is-mobile .puc-mobile-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  background: rgba(17, 22, 29, 0.82);
+}
+
+.puc-page.is-mobile .puc-mobile-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mute);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.puc-page.is-mobile .puc-mobile-tab.is-active {
+  background: rgba(134, 215, 192, 0.16);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(134, 215, 192, 0.28);
+}
+
+.puc-page.is-mobile .puc-mobile-tab-badge {
+  font-style: normal;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+}
+
+.puc-page.is-mobile .puc-mobile-tab-badge.is-accent {
+  background: rgba(134, 215, 192, 0.22);
+  color: var(--accent);
+}
+
+/* Bento Grid 2x2 de KPIs rápidos */
+.puc-page.is-mobile .puc-mobile-bento {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-bento-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 11px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(26, 34, 44, 0.92), rgba(17, 22, 29, 0.86));
+  color: var(--paper);
+  text-align: left;
+  font: inherit;
+}
+
+.puc-page.is-mobile .puc-bento-tile.is-interactive {
+  cursor: pointer;
+}
+
+.puc-page.is-mobile .puc-bento-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--mute);
+  text-transform: uppercase;
+}
+
+.puc-page.is-mobile .puc-bento-value {
+  font-size: 1.45rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-danger {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: linear-gradient(155deg, rgba(248, 113, 113, 0.14), rgba(17, 22, 29, 0.9));
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-danger .puc-bento-value {
+  color: #fca5a5;
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-warn {
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-warn .puc-bento-value {
+  color: var(--warm);
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-accent {
+  border-color: rgba(134, 215, 192, 0.34);
+  background: linear-gradient(155deg, rgba(134, 215, 192, 0.13), rgba(17, 22, 29, 0.9));
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-accent .puc-bento-value {
+  color: var(--accent);
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-info {
+  border-color: rgba(96, 165, 250, 0.32);
+}
+
+.puc-page.is-mobile .puc-bento-tile.tone-info .puc-bento-value {
+  color: #93c5fd;
+}
+
+/* Destaque lateral por urgência nos cards de entrega mobile */
+.puc-page.is-mobile .puc-mobile-work-card {
+  border-left: 3px solid rgba(255, 255, 255, 0.14);
+}
+
+.puc-page.is-mobile .puc-mobile-work-card.tone-border-danger {
+  border-left-color: #f87171;
+}
+
+.puc-page.is-mobile .puc-mobile-work-card.tone-border-warn {
+  border-left-color: var(--warm);
+}
+
+.puc-page.is-mobile .puc-mobile-work-card.tone-border-accent,
+.puc-page.is-mobile .puc-mobile-work-card.tone-border-ok {
+  border-left-color: var(--accent);
+}
+
+/* Grid 2 colunas de Matérias no mobile */
+.puc-page.is-mobile .puc-mobile-courses-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.puc-page.is-mobile .puc-mobile-term-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-mobile-courses-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.puc-page.is-mobile .puc-mobile-course-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 112px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(26, 34, 44, 0.92), rgba(17, 22, 29, 0.92));
+  color: var(--paper);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease;
+}
+
+.puc-page.is-mobile .puc-mobile-course-tile:active {
+  transform: scale(0.98);
+}
+
+.puc-page.is-mobile .puc-mobile-course-tile.is-selected {
+  border-color: rgba(134, 215, 192, 0.5);
+  box-shadow: 0 0 0 1px rgba(134, 215, 192, 0.18);
+}
+
+.puc-page.is-mobile .puc-mobile-course-tile.is-hidden {
+  opacity: 0.55;
+}
+
+.puc-page.is-mobile .puc-mobile-course-tile-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.puc-page.is-mobile .puc-mobile-course-code {
+  display: inline-block;
+  max-width: 82%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(134, 215, 192, 0.14);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.puc-page.is-mobile .puc-mobile-course-chevron {
+  color: var(--mute);
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.puc-page.is-mobile .puc-mobile-course-title {
+  font-size: 0.84rem;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.puc-page.is-mobile .puc-mobile-course-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+  width: 100%;
+}
+
+.puc-page.is-mobile .puc-mobile-course-pills span {
+  font-size: 0.68rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--mute);
+}
+
+.puc-page.is-mobile .puc-layout.is-mobile-detail {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
 
@@ -1914,7 +2172,7 @@
 .puc-page.is-mobile .puc-mobile-switch .btn,
 .puc-page.is-mobile .puc-mobile-back {
   width: 100%;
-  min-height: 42px;
+  min-height: 40px;
   justify-content: center;
 }
 

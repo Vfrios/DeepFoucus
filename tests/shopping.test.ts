@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isItemInDispensa, validateRecipe } from '../backend/src/lib/shopping';
+import {
+  isItemInDispensa,
+  normalizeRecipeMissingForCart,
+  validateRecipe,
+} from '../backend/src/lib/shopping';
 import {
   checkoutConfirmationMode,
   reviewShoppingCheckout,
@@ -70,5 +74,43 @@ test('does not keep a zero-quantity pantry item visible', () => {
     naDispensa: true,
     criadoEm: new Date(),
   }), false);
+});
+
+test('converts recipe culinary quantities into realistic supermarket items and skips trivial seasonings a gosto', () => {
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'carne bovina (filé ou alcatra)', quantidade: '500g' }),
+    { item: 'Carne bovina', quantidade: '500g', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'creme de leite', quantidade: '200ml' }),
+    { item: 'Creme de leite', quantidade: '1 caixinha', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'ketchup', quantidade: '2 colheres de sopa' }),
+    { item: 'Ketchup', quantidade: '1 frasco', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'mostarda', quantidade: '1 colher de sopa' }),
+    { item: 'Mostarda', quantidade: '1 frasco', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'cogumelos (fatiados)', quantidade: '100g' }),
+    { item: 'Cogumelos', quantidade: '100g', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'cebola picada', quantidade: '1 unidade' }),
+    { item: 'Cebola', quantidade: '1 unidade', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'alho picado', quantidade: '2 dentes' }),
+    { item: 'Alho', quantidade: '1 cabeça', quantidadeNoCarrinho: 1 }
+  );
+  assert.deepEqual(
+    normalizeRecipeMissingForCart({ item: 'óleo ou azeite', quantidade: '2 colheres de sopa' }),
+    { item: 'Óleo', quantidade: '1 garrafa', quantidadeNoCarrinho: 1 }
+  );
+  assert.equal(normalizeRecipeMissingForCart({ item: 'sal', quantidade: 'a gosto' }), null);
+  assert.equal(normalizeRecipeMissingForCart({ item: 'pimenta-do-reino', quantidade: 'a gosto' }), null);
+  assert.equal(normalizeRecipeMissingForCart({ item: 'água', quantidade: '200ml' }), null);
 });
 

@@ -14,12 +14,20 @@
 
   .cal-focus .cal-focus-grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-rows: auto auto;
+    gap: 12px;
   }
 
   .cal-focus .cal-day {
     padding: 10px 12px;
+  }
+
+  .cal-focus .cal-timeline {
+    max-height: clamp(240px, 38dvh, 340px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
   }
 
   .cal-focus .cal-day-head {
