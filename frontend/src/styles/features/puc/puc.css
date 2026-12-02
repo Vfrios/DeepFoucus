@@ -1911,10 +1911,10 @@
   gap: 12px;
 }
 
-/* Segmented Control de 3 abas no mobile */
+/* Segmented Control de 2 abas no mobile (Matérias e Avisos) */
 .puc-page.is-mobile .puc-mobile-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.09);
