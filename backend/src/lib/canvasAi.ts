@@ -329,12 +329,15 @@ const TOOLS: ChatCompletionTool[] = [
 
 function isPendingDeliverablesQuestion(question: string): boolean {
   const q = normalizeText(question);
-  return (
-    /\b(o que|quais|tem algo|falta|faltam|pendente|pendentes|pra entregar|para entregar|a entregar|atrasad[oa]s?)\b/.test(
+  const hasPendingIntent =
+    /\b(falta|faltam|pendente|pendentes|atrasad[oa]s?|falta entregar|faltam entregar|tem algo (pra|para) entregar|o que (falta|faltam|tem|tenho) (pra|para|a) entregar|quais (entregas|trabalhos|atividades) (estao )?(pendentes|atrasad[oa]s?|faltam))\b/.test(
       q
-    ) &&
-    !/\b(aviso|avisos|arquivo|arquivos|slide|slides|pdf|nota|notas|prova|provas|pagina|paginas)\b/.test(q)
-  );
+    );
+  const hasSpecificOrDetailIntent =
+    /\b(aviso|avisos|arquivo|arquivos|documento|documentos|anexo|anexos|especificacao|enunciado|slide|slides|pdf|nota|notas|prova|provas|pagina|paginas|sprint|aluno|grupo|regra|regras|merge|branch|tarefa|detalhe|detalhes|como|quem)\b/.test(
+      q
+    );
+  return hasPendingIntent && !hasSpecificOrDetailIntent;
 }
 
 function extractCourseHintFromQuestion(question: string, visibleCourses: any[]): any[] {
