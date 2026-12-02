@@ -35,6 +35,16 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${min}m ${remSec}s`;
 }
 
+/**
+ * Formata notas/pontos evitando ruído de ponto flutuante (ex.: 3.399999999999999 -> "3.4").
+ * Arredonda para até 2 casas decimais e remove zeros à direita.
+ */
+export function formatGradeValue(value: number): string {
+  if (!Number.isFinite(value)) return '—';
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? '0' : String(rounded);
+}
+
 export function statusBadgeInfo(
   status: DeliveryStatus,
   score?: number | null,
@@ -45,8 +55,8 @@ export function statusBadgeInfo(
     case 'corrigido': {
       const note =
         typeof score === 'number' && typeof pointsPossible === 'number'
-          ? `${score}/${pointsPossible}`
-          : grade || (typeof score === 'number' ? String(score) : '');
+          ? `${formatGradeValue(score)}/${formatGradeValue(pointsPossible)}`
+          : grade || (typeof score === 'number' ? formatGradeValue(score) : '');
       return { label: note ? `Corrigido (${note})` : 'Corrigido', tone: 'accent' };
     }
     case 'entregue':

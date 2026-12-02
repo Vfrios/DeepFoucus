@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../lib/api';
-import { formatSaoPauloDateTime, sanitizeCanvasHtml } from '../lib/canvasHtml';
+import { formatGradeValue, formatSaoPauloDateTime, sanitizeCanvasHtml } from '../lib/canvasHtml';
 
 export type DeliverableStatus =
   | 'rascunho'
@@ -1065,7 +1065,7 @@ export default function PucWorkAssistantModal({
                 <span className="puc-muted">
                   Prazo: <strong>{formatSaoPauloDateTime(data.assignment.dueAt)}</strong>
                   {data.assignment.pointsPossible !== null
-                    ? ` · ${data.assignment.pointsPossible} pts`
+                    ? ` · ${formatGradeValue(data.assignment.pointsPossible)} pts`
                     : ''}
                 </span>
               </div>
@@ -1149,8 +1149,8 @@ export default function PucWorkAssistantModal({
                               <span className="puc-muted">{formatSaoPauloDateTime(part.dueAt)}</span>
                               {part.score !== null && (
                                 <strong className="puc-timeline-step-grade">
-                                  {part.score}
-                                  {part.pointsPossible !== null ? `/${part.pointsPossible}` : ''}
+                                  {formatGradeValue(part.score)}
+                                  {part.pointsPossible !== null ? `/${formatGradeValue(part.pointsPossible)}` : ''}
                                 </strong>
                               )}
                             </div>

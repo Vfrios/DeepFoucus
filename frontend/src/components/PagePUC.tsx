@@ -5,6 +5,7 @@ import { api } from '../lib/api';
 import {
   DeliveryStatus,
   formatDurationMs,
+  formatGradeValue,
   formatSaoPauloDateTime,
   isDueTodaySaoPaulo,
   isDueWithinDaysSaoPaulo,
@@ -318,8 +319,7 @@ function extractProjectPartSignature(name: string): { prefix: string; partNum: n
 }
 
 function formatGradePoints(value: number): string {
-  const rounded = Math.round(value * 10) / 10;
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return formatGradeValue(value);
 }
 
 type GradeVisualTone = 'sim' | 'below' | 'exact' | 'above' | 'neutral';
@@ -1266,7 +1266,7 @@ export default function PagePUC() {
           ? a.score
           : null;
     setEditingGradeId(a.id);
-    setEditingGradeDraft(currentVal !== null ? String(currentVal) : '');
+    setEditingGradeDraft(currentVal !== null ? formatGradeValue(currentVal) : '');
   };
 
   const applyGradeDraft = (a: PucAssignment, rawValue: string) => {
@@ -1960,7 +1960,7 @@ export default function PagePUC() {
                     <strong className="puc-item-title">{a.name}</strong>
                     <div className="puc-item-meta">
                       <span>Prazo: {formatSaoPauloDateTime(a.dueAt)}</span>
-                      {a.pointsPossible !== null && <span>{a.pointsPossible} pts</span>}
+                      {a.pointsPossible !== null && <span>{formatGradeValue(a.pointsPossible)} pts</span>}
                     </div>
                   </li>
                 );
@@ -2631,7 +2631,7 @@ export default function PagePUC() {
                                   {a.submittedAt && (
                                     <span>Entregue: {formatSaoPauloDateTime(a.submittedAt)}</span>
                                   )}
-                                  {a.pointsPossible !== null && <span>{a.pointsPossible} pts</span>}
+                                  {a.pointsPossible !== null && <span>{formatGradeValue(a.pointsPossible)} pts</span>}
                                   {showAssistantBtn && (
                                     <button
                                       type="button"
@@ -2798,7 +2798,7 @@ export default function PagePUC() {
                                 const displayScore = isSimulated
                                   ? formatGradePoints(simulatedScores[a.id])
                                   : a.score !== null
-                                    ? a.score
+                                    ? formatGradeValue(a.score)
                                     : a.grade || '—';
                                 return (
                                   <tr key={a.id}>
@@ -2832,12 +2832,12 @@ export default function PagePUC() {
                                               }
                                             }}
                                           />
-                                          {a.pointsPossible !== null ? ` / ${a.pointsPossible}` : ''}
+                                          {a.pointsPossible !== null ? ` / ${formatGradeValue(a.pointsPossible)}` : ''}
                                         </span>
                                       ) : (
                                         <span className={`puc-grade-pill tone-${gradeTone}`}>
                                           {displayScore}
-                                          {a.pointsPossible !== null ? ` / ${a.pointsPossible}` : ''}
+                                          {a.pointsPossible !== null ? ` / ${formatGradeValue(a.pointsPossible)}` : ''}
                                         </span>
                                       )}
                                     </td>
@@ -3187,8 +3187,8 @@ export default function PagePUC() {
                   <div>
                     <span className="puc-muted">Nota / Pontos</span>
                     <strong>
-                      {openAssignment.score !== null ? openAssignment.score : openAssignment.grade || '—'}
-                      {openAssignment.pointsPossible !== null ? ` / ${openAssignment.pointsPossible}` : ''}
+                      {openAssignment.score !== null ? formatGradeValue(openAssignment.score) : openAssignment.grade || '—'}
+                      {openAssignment.pointsPossible !== null ? ` / ${formatGradeValue(openAssignment.pointsPossible)}` : ''}
                     </strong>
                   </div>
                   {openAssignment.submissionTypes.length > 0 && (
