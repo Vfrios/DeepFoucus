@@ -362,6 +362,46 @@ html.is-mobile-shell body {
   outline-offset: 3px;
 }
 
+.dock-menu-item {
+  display: none;
+}
+
+@media (min-width: 901px) {
+  .shell-web .shell-toolbar .shell-menu-button {
+    display: none;
+  }
+
+  .shell-web .dock {
+    bottom: 8px;
+    padding: 4px 6px;
+    border-radius: 16px;
+    gap: 2px;
+  }
+
+  .shell-web .dock-item {
+    min-width: 52px;
+    flex: 0 1 auto;
+    gap: 2px;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 0.66rem;
+    line-height: 1.05;
+  }
+
+  .shell-web .dock-item svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .shell-web .dock-menu-item {
+    display: flex;
+    border-right: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px 6px 6px 12px;
+    margin-right: 2px;
+    padding-right: 11px;
+  }
+}
+
 .ambient-unlock-surface {
   position: absolute;
   z-index: 30;

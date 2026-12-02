@@ -240,6 +240,19 @@ export default function DockShell({ mode, streak }: Props) {
 
       {!locked && (
         <nav className="dock" aria-label="Navegação principal">
+          {isWeb && (
+            <button
+              type="button"
+              className="dock-item dock-menu-item"
+              aria-label="Abrir menu"
+              onClick={() => setMenuOpen(true)}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              <span>Menu</span>
+            </button>
+          )}
           {pages.map((page, index) => (
             <button
               key={page.id}
