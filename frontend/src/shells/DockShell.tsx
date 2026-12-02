@@ -133,7 +133,13 @@ export default function DockShell({ mode, streak }: Props) {
   const onSwipeStart = (event: ReactPointerEvent<HTMLElement>) => {
     if (!event.isPrimary || event.button !== 0) return;
     const target = event.target;
-    if (target instanceof Element && isInsideHorizontalScrollableOrModal(target)) return;
+    if (
+      target instanceof Element &&
+      (target.closest('input, textarea, select, [contenteditable="true"]') ||
+        isInsideHorizontalScrollableOrModal(target))
+    ) {
+      return;
+    }
     pointerStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
   };
 
@@ -141,6 +147,8 @@ export default function DockShell({ mode, streak }: Props) {
     const start = pointerStart.current;
     pointerStart.current = null;
     if (!start || start.id !== event.pointerId || locked) return;
+    // Se o usuário selecionou texto ao arrastar, não troca de página
+    if (window.getSelection?.()?.toString().trim()) return;
     const deltaX = event.clientX - start.x;
     const deltaY = event.clientY - start.y;
     if (Math.abs(deltaX) < SWIPE_THRESHOLD || Math.abs(deltaX) <= Math.abs(deltaY) || pages.length < 2) return;
