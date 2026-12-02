@@ -1713,3 +1713,402 @@
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
+
+/* ============================================================
+   Responsividade Mobile Exclusiva da Aba PUC (.is-mobile / .is-sheet)
+   Não altera Desktop/Tablet nem outras abas.
+   ============================================================ */
+.puc-page.is-mobile {
+  height: auto;
+  overflow: visible;
+  padding: 10px 12px calc(92px + env(safe-area-inset-bottom));
+  gap: 12px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.puc-page.is-mobile .puc-header {
+  padding: 10px 12px;
+  border-radius: 12px;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-header-main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-title {
+  font-size: 1.08rem;
+  line-height: 1.25;
+}
+
+.puc-page.is-mobile .puc-subtitle {
+  font-size: 0.76rem;
+}
+
+.puc-page.is-mobile .puc-header-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.puc-page.is-mobile .puc-header-actions .btn {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+  padding: 8px 8px;
+  min-height: 38px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Filtros rápidos em carrossel horizontal estilo app nativo */
+.puc-page.is-mobile .puc-quick-bar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 6px;
+  padding-bottom: 2px;
+}
+
+.puc-page.is-mobile .puc-quick-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.puc-page.is-mobile .puc-quick-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 7px 11px;
+  font-size: 0.78rem;
+}
+
+.puc-page.is-mobile .puc-quick-stat {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  margin-left: 4px;
+  font-size: 0.76rem;
+}
+
+/* Caixa de Perguntas IA no mobile */
+.puc-page.is-mobile .puc-ai-box {
+  padding: 12px;
+  border-radius: 12px;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-ai-suggestions {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.puc-page.is-mobile .puc-ai-suggestions::-webkit-scrollbar {
+  display: none;
+}
+
+.puc-page.is-mobile .puc-suggestion-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 0.78rem;
+  padding: 6px 10px;
+}
+
+.puc-page.is-mobile .puc-ai-history {
+  max-height: 54vh;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-ai-turn {
+  padding: 9px 10px;
+}
+
+.puc-page.is-mobile .puc-ai-q,
+.puc-page.is-mobile .puc-ai-a {
+  font-size: 0.86rem;
+  word-break: break-word;
+}
+
+.puc-page.is-mobile .puc-ai-ref-link {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.76rem;
+}
+
+.puc-page.is-mobile .puc-ai-form {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-ai-form input {
+  flex: none;
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.puc-page.is-mobile .puc-ai-form .btn {
+  width: 100%;
+  min-height: 42px;
+}
+
+/* Cards, Resumo Mobile e Lista de Cursos */
+.puc-page.is-mobile .puc-card,
+.puc-page.is-mobile .puc-courses-col,
+.puc-page.is-mobile .puc-detail-col {
+  padding: 12px;
+  border-radius: 12px;
+  gap: 10px;
+}
+
+.puc-page.is-mobile .puc-mobile-switch,
+.puc-page.is-mobile .puc-mobile-back {
+  width: 100%;
+  align-self: stretch;
+}
+
+.puc-page.is-mobile .puc-mobile-switch .btn,
+.puc-page.is-mobile .puc-mobile-back {
+  width: 100%;
+  min-height: 42px;
+  justify-content: center;
+}
+
+.puc-page.is-mobile .puc-detail-title {
+  font-size: 1rem;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.puc-page.is-mobile .puc-course-name {
+  font-size: 0.88rem;
+  word-break: break-word;
+}
+
+/* Abas do curso em barra horizontal deslizável */
+.puc-page.is-mobile .puc-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 2px;
+  padding: 3px;
+}
+
+.puc-page.is-mobile .puc-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.puc-page.is-mobile .puc-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 8px 12px;
+  min-height: 36px;
+  font-size: 0.82rem;
+}
+
+.puc-page.is-mobile .puc-filter-row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.puc-page.is-mobile .puc-filter-row::-webkit-scrollbar {
+  display: none;
+}
+
+.puc-page.is-mobile .puc-filter-pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Itens de lista, arquivos e páginas */
+.puc-page.is-mobile .puc-list-item {
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.puc-page.is-mobile .puc-item-title {
+  font-size: 0.9rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.puc-page.is-mobile .puc-item-meta {
+  gap: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.puc-page.is-mobile .puc-page-row,
+.puc-page.is-mobile .puc-file-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.puc-page.is-mobile .puc-file-row .row,
+.puc-page.is-mobile .puc-exercise-actions,
+.puc-page.is-mobile .puc-assignment-actions {
+  margin-left: 0;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.puc-page.is-mobile .puc-file-row .btn,
+.puc-page.is-mobile .puc-page-row .btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  justify-content: center;
+}
+
+/* Tabela de Notas legível no mobile (sem esmagar o nome da atividade) */
+.puc-page.is-mobile .puc-grades-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.puc-page.is-mobile .puc-grades-table {
+  table-layout: auto;
+  font-size: 0.8rem;
+}
+
+.puc-page.is-mobile .puc-grades-col-status {
+  width: 96px;
+}
+
+.puc-page.is-mobile .puc-grades-col-score {
+  width: 78px;
+}
+
+.puc-page.is-mobile .puc-grades-table th,
+.puc-page.is-mobile .puc-grades-table td {
+  height: auto;
+  padding: 8px 6px;
+}
+
+.puc-page.is-mobile .puc-grade-name-cell {
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.3;
+  min-width: 130px;
+}
+
+.puc-page.is-mobile .puc-grades-total {
+  padding: 10px 12px;
+  font-size: 0.84rem;
+}
+
+/* Bottom Sheets & Modais da PUC no mobile */
+.puc-modal-backdrop.is-sheet .puc-modal {
+  width: 100%;
+  height: 92dvh;
+  max-height: 92dvh;
+  border-radius: 18px 18px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.puc-modal-backdrop.is-sheet .puc-assistant-modal {
+  width: 100%;
+  height: 94dvh;
+  max-height: 94dvh;
+  border-radius: 16px 16px 0 0;
+}
+
+.puc-modal-backdrop.is-sheet .puc-modal-header {
+  padding: 12px 14px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-modal-header h3 {
+  font-size: 0.96rem;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.puc-modal-backdrop.is-sheet .puc-modal-header .row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-modal-header .row .btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  font-size: 0.8rem;
+  justify-content: center;
+}
+
+.puc-modal-backdrop.is-sheet .puc-modal-body,
+.puc-modal-backdrop.is-sheet .puc-assistant-body {
+  padding: 12px 14px 20px;
+  gap: 12px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-detail-meta-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-assistant-brief {
+  position: static;
+  max-height: none;
+  padding: 12px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-assistant-gen-row {
+  grid-template-columns: 1fr;
+}
+
+.puc-modal-backdrop.is-sheet .puc-assistant-gen-row select,
+.puc-modal-backdrop.is-sheet .puc-assistant-gen-bar input,
+.puc-modal-backdrop.is-sheet .puc-cover-fields input {
+  width: 100%;
+  min-height: 40px;
+  font-size: 16px;
+}
+
+.puc-modal-backdrop.is-sheet .puc-markdown-editor,
+.puc-modal-backdrop.is-sheet .puc-markdown-preview {
+  min-height: 240px;
+  max-height: 55vh;
+  font-size: 0.88rem;
+}
+
+.puc-modal-backdrop.is-sheet .puc-rich-html table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 768px) {
+  .puc-preview-overlay {
+    padding: 0;
+  }
+
+  .puc-preview-dialog {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .puc-preview-body {
+    padding: 8px;
+  }
+}
