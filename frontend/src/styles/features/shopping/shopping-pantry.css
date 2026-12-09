@@ -507,31 +507,110 @@
     padding-inline: 12px;
   }
 
+  .guest-shopping-shell {
+    padding: max(16px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)) 12px;
+  }
+
+  .guest-shopping-page .shopping-add {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    margin: 8px 0 16px;
+  }
+
+  .guest-shopping-page .shopping-photo-btn {
+    width: 52px;
+    min-width: 52px;
+    min-height: 52px;
+    border-radius: 14px;
+  }
+
+  .guest-shopping-page .shopping-photo-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .guest-shopping-page .shopping-add input {
+    min-width: 0;
+    width: 100%;
+    min-height: 52px;
+    padding: 12px 12px;
+    font-size: 1.05rem;
+  }
+
+  .guest-shopping-page .shopping-add .shopping-qty-input {
+    width: 62px;
+    min-width: 58px;
+    min-height: 52px;
+    padding: 10px 6px;
+    font-size: 1.05rem;
+  }
+
+  .guest-shopping-page .shopping-add-button,
+  .guest-shopping-page .guest-add-button {
+    min-height: 54px;
+    border-radius: 14px;
+    font-size: 1.15rem;
+  }
+
   .guest-shopping-page .shopping-list li {
-    gap: 12px;
-    padding: 14px 10px;
+    min-height: auto;
+    gap: 10px;
+    padding: 12px;
+    align-items: center;
   }
 
   .guest-shopping-page .shopping-emoji {
-    width: 76px;
-    height: 76px;
-    font-size: 2.7rem;
+    width: 48px;
+    height: 48px;
+    font-size: 1.7rem;
   }
 
   .guest-shopping-page .shopping-list .task-text {
-    font-size: 1.35rem;
+    font-size: 1.08rem;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .guest-shopping-page .shopping-list .task-text.pantry-task-text {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .guest-shopping-page .shopping-list .icon-btn {
+    width: 40px;
+    height: 40px;
+    flex: none;
   }
 }
 
 @media (max-width: 480px) {
   .shopping-add {
     grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .shopping-add input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .shopping-add .shopping-qty-input {
+    width: 64px;
+    min-width: 58px;
+    padding: 10px 6px;
   }
 
   .shopping-add-button {
     grid-column: 1 / -1;
     width: 100%;
     min-height: 48px;
+  }
+
+  .shopping-list .task-text.pantry-task-text {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
   }
 }
 
