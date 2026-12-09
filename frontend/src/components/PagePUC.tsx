@@ -16,6 +16,8 @@ import {
 import PucWorkAssistantModal, { AssistantGenerationJob, DeliverableStatus } from './PucWorkAssistantModal';
 import PucGithubConfigPanel, { GithubConfigStatus } from './PucGithubConfigPanel';
 import PucAgentPanel from './PucAgentPanel';
+import { PucFilesTab } from './puc/PucFilesTab';
+import { extractProjectPartSignature, type PucFile } from './puc/pucFileUtils';
 
 interface TokenStatus {
   configured: boolean;
@@ -234,20 +236,6 @@ interface PucModuleExercise {
   githubUrl: string | null;
 }
 
-interface PucFile {
-  id: number;
-  courseId: number;
-  displayName: string;
-  filename: string;
-  originPath: string;
-  size: number;
-  contentType: string;
-  updatedAt: string | null;
-  htmlUrl: string | null;
-  source?: 'course' | 'assignment' | 'submission';
-  assignmentName?: string | null;
-}
-
 interface UpcomingResponse {
   assignments: PucAssignment[];
   announcements: PucAnnouncement[];
@@ -306,156 +294,6 @@ function isDeliverableWorkAssignment(a: PucAssignment): boolean {
   }
 
   return true;
-}
-
-const COMPACT_PART_TAG_RE = /\(\s*p(\d{1,2})\s*\)|\b(tp\d*|trabalho\s+pratico|projeto)\s*[-–—:]+\s*\(?p(\d{1,2})\)?/i;
-const SEQ_PART_TAG_RE =
-  /\b(parte|etapa|fase|sprint|marco|entrega\s+parcial|entrega|modulo|estagio|versao|iteracao|passo|bloco)\s*(?:n[º°o.]?\s*)?(\d+|[ivx]{1,4})\b/i;
-const FINAL_PART_TAG_RE =
-  /\b(parte|etapa|fase|sprint|marco|entrega|modulo|estagio|versao|iteracao|passo|bloco)\s*(?:[-–—:]\s*)?(final|conclusao|encerramento)\b|\b(ultima|ultimo)\s+(parte|etapa|fase|sprint|marco|entrega|modulo|estagio|versao|iteracao|passo|bloco)\b/i;
-
-function romanTokenToNumber(token: string): number | null {
-  const map: Record<string, number> = {
-    i: 1,
-    ii: 2,
-    iii: 3,
-    iv: 4,
-    v: 5,
-    vi: 6,
-    vii: 7,
-    viii: 8,
-    ix: 9,
-    x: 10,
-  };
-  return map[token.toLowerCase()] ?? null;
-}
-
-function extractProjectPartSignature(
-  name: string
-): { prefix: string; keyword: string | null; partNum: number } | null {
-  const norm = normalizeForMatch(name).trim();
-
-  const sm = norm.match(SEQ_PART_TAG_RE);
-  if (sm) {
-    const keyword = sm[1].replace(/\s+/g, ' ').trim();
-    const rawNum = sm[2];
-    const partNum = /^\d+$/.test(rawNum) ? Number(rawNum) : romanTokenToNumber(rawNum);
-    if (partNum && partNum > 0) {
-      const prefix = norm
-        .replace(SEQ_PART_TAG_RE, ' ')
-        .replace(/[-–—:|()[\]/]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      return { prefix, keyword, partNum };
-    }
-  }
-
-  const fm = norm.match(FINAL_PART_TAG_RE);
-  if (fm) {
-    const keyword = (fm[1] || fm[4] || '').replace(/\s+/g, ' ').trim();
-    if (keyword) {
-      const prefix = norm
-        .replace(FINAL_PART_TAG_RE, ' ')
-        .replace(/[-–—:|()[\]/]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      return { prefix, keyword, partNum: 9999 };
-    }
-  }
-
-  const m = norm.match(COMPACT_PART_TAG_RE);
-  if (!m) return null;
-  const partNum = Number(m[1] || m[3]);
-  if (!Number.isFinite(partNum) || partNum <= 0) return null;
-  const prefixMatch = norm.match(/^([a-z0-9]+(?:\s+[a-z0-9]+)?)\s*[-–—:]/);
-  const prefix = (m[2] || prefixMatch?.[1] || '').trim();
-  if (!prefix) return null;
-  return { prefix, keyword: 'p', partNum };
-}
-
-type FileCategoryKey =
-  | 'trabalhos'
-  | 'entregas'
-  | 'aulas'
-  | 'exercicios'
-  | 'provas'
-  | 'codigo'
-  | 'outros';
-
-const FILE_CATEGORIES: Array<{ key: FileCategoryKey; label: string }> = [
-  { key: 'trabalhos', label: 'Trabalhos e Sprints' },
-  { key: 'entregas', label: 'Minhas Entregas' },
-  { key: 'aulas', label: 'Aulas e Slides' },
-  { key: 'exercicios', label: 'Listas e Exercícios' },
-  { key: 'provas', label: 'Provas e Avaliações' },
-  { key: 'codigo', label: 'Código e Dados' },
-  { key: 'outros', label: 'Outros Materiais' },
-];
-
-const FILE_CATEGORY_LABEL: Record<FileCategoryKey, string> = Object.fromEntries(
-  FILE_CATEGORIES.map((c) => [c.key, c.label])
-) as Record<FileCategoryKey, string>;
-
-const CODE_DATA_EXTS = new Set([
-  'zip', 'rar', '7z', 'tar', 'gz', 'tgz',
-  'java', 'py', 'js', 'ts', 'tsx', 'jsx', 'c', 'cpp', 'h', 'hpp', 'cs',
-  'go', 'rs', 'rb', 'php', 'sql', 'json', 'csv', 'xml', 'yaml', 'yml',
-  'html', 'css', 'scss', 'ipynb', 'sh', 'bat', 'jar', 'class', 'md',
-]);
-
-function getFileExtension(file: PucFile): string {
-  const candidate = (file.filename || file.displayName || '').trim();
-  const match = candidate.match(/\.([a-z0-9]{1,8})$/i);
-  return match ? match[1].toLowerCase() : '';
-}
-
-function categorizePucFile(file: PucFile): FileCategoryKey {
-  if (file.source === 'submission') return 'entregas';
-  if (file.source === 'assignment') return 'trabalhos';
-
-  const haystack = normalizeForMatch(
-    `${file.originPath || ''} ${file.displayName || ''} ${file.filename || ''} ${file.assignmentName || ''}`
-  );
-  const ext = getFileExtension(file);
-  const ct = (file.contentType || '').toLowerCase();
-
-  if (/\b(minhas entregas|submissao|submissoes)\b/.test(haystack)) {
-    return 'entregas';
-  }
-  if (
-    /\b(sprint|trabalho|trabalhos|tp\d*|projeto|enunciado|especificacao|especificacoes|rubrica|roteiro|entrega|pratica|laboratorio|lab\s*\d*)\b/.test(
-      haystack
-    )
-  ) {
-    return 'trabalhos';
-  }
-  if (/\b(prova|provas|avaliacao|avaliacoes|exame|simulado|p1|p2|p3|substitutiva)\b/.test(haystack)) {
-    return 'provas';
-  }
-  if (
-    /\b(lista|listas|exercicio|exercicios|questao|questoes|fixacao|revisao|estudo dirigido|gabarito|atividade|atividades)\b/.test(
-      haystack
-    )
-  ) {
-    return 'exercicios';
-  }
-  if (
-    ext === 'ppt' ||
-    ext === 'pptx' ||
-    ext === 'key' ||
-    ext === 'odp' ||
-    ct.includes('presentation') ||
-    ct.includes('powerpoint') ||
-    /\b(aula|aulas|slide|slides|unidade|unidades|capitulo|cap\s*\d+|modulo|tema|semana|apostila|introducao|conteudo|teoria|plano de ensino|cronograma)\b/.test(
-      haystack
-    )
-  ) {
-    return 'aulas';
-  }
-  if (CODE_DATA_EXTS.has(ext) || ct.includes('zip') || ct.includes('json') || ct.includes('csv')) {
-    return 'codigo';
-  }
-  return 'outros';
 }
 
 function formatGradePoints(value: number): string {
@@ -579,9 +417,6 @@ export default function PagePUC() {
   const [announcements, setAnnouncements] = useState<PucAnnouncement[]>([]);
   const [pages, setPages] = useState<PucPageSummary[]>([]);
   const [files, setFiles] = useState<PucFile[]>([]);
-  const [fileSearch, setFileSearch] = useState('');
-  const [fileCategoryFilter, setFileCategoryFilter] = useState<'all' | FileCategoryKey>('all');
-  const [fileGroupMode, setFileGroupMode] = useState<'category' | 'folder'>('category');
   const [simulatedScores, setSimulatedScores] = useState<Record<number, number>>({});
   const [editingGradeId, setEditingGradeId] = useState<number | null>(null);
   const [editingGradeDraft, setEditingGradeDraft] = useState('');
@@ -1510,75 +1345,6 @@ export default function PagePUC() {
     setEditingGradeId(null);
     setEditingGradeDraft('');
   };
-
-  const categorizedFiles = useMemo(
-    () =>
-      files.map((file) => ({
-        file,
-        category: categorizePucFile(file),
-        ext: getFileExtension(file),
-      })),
-    [files]
-  );
-
-  const fileCategoryCounts = useMemo(() => {
-    const counts: Record<FileCategoryKey, number> = {
-      trabalhos: 0,
-      entregas: 0,
-      aulas: 0,
-      exercicios: 0,
-      provas: 0,
-      codigo: 0,
-      outros: 0,
-    };
-    for (const item of categorizedFiles) {
-      counts[item.category] += 1;
-    }
-    return counts;
-  }, [categorizedFiles]);
-
-  const groupedFiles = useMemo(() => {
-    const q = normalizeForMatch(fileSearch.trim());
-    const filtered = categorizedFiles.filter(({ file, category }) => {
-      if (fileCategoryFilter !== 'all' && category !== fileCategoryFilter) return false;
-      if (!q) return true;
-      const hay = normalizeForMatch(
-        `${file.displayName} ${file.originPath} ${file.assignmentName || ''} ${FILE_CATEGORY_LABEL[category]}`
-      );
-      return hay.includes(q);
-    });
-
-    if (fileGroupMode === 'category') {
-      const map = new Map<FileCategoryKey, typeof filtered>();
-      for (const item of filtered) {
-        const list = map.get(item.category) || [];
-        list.push(item);
-        map.set(item.category, list);
-      }
-      return FILE_CATEGORIES.filter((c) => (map.get(c.key)?.length || 0) > 0).map((c) => ({
-        key: c.key,
-        title: c.label,
-        items: (map.get(c.key) || []).sort((a, b) =>
-          a.file.displayName.localeCompare(b.file.displayName, 'pt-BR')
-        ),
-      }));
-    }
-
-    const map = new Map<string, typeof filtered>();
-    for (const item of filtered) {
-      const folder = item.file.originPath || 'Raiz';
-      const list = map.get(folder) || [];
-      list.push(item);
-      map.set(folder, list);
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b, 'pt-BR'))
-      .map(([folder, items]) => ({
-        key: folder,
-        title: folder,
-        items: items.sort((a, b) => a.file.displayName.localeCompare(b.file.displayName, 'pt-BR')),
-      }));
-  }, [categorizedFiles, fileSearch, fileCategoryFilter, fileGroupMode]);
 
   const token = status?.token;
   const progress = status?.progress;
@@ -3169,111 +2935,14 @@ export default function PagePUC() {
                     )
                   ) : (
                     /* Aba Arquivos */
-                    <div className="puc-files-wrap">
-                      <div className="puc-files-toolbar">
-                        <input
-                          type="search"
-                          className="puc-file-search"
-                          placeholder="Buscar arquivo, sprint, categoria ou pasta..."
-                          value={fileSearch}
-                          onChange={(e) => setFileSearch(e.target.value)}
-                        />
-                        <div className="puc-file-mode-toggle" role="group" aria-label="Agrupamento de arquivos">
-                          <button
-                            type="button"
-                            className={`puc-file-mode-btn${fileGroupMode === 'category' ? ' is-active' : ''}`}
-                            onClick={() => setFileGroupMode('category')}
-                          >
-                            Por categoria
-                          </button>
-                          <button
-                            type="button"
-                            className={`puc-file-mode-btn${fileGroupMode === 'folder' ? ' is-active' : ''}`}
-                            onClick={() => setFileGroupMode('folder')}
-                          >
-                            Por pasta
-                          </button>
-                        </div>
-                      </div>
-                      {files.length > 0 && (
-                        <div className="puc-file-categories" role="tablist" aria-label="Filtrar arquivos por categoria">
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={fileCategoryFilter === 'all'}
-                            className={`puc-file-cat-chip${fileCategoryFilter === 'all' ? ' is-active' : ''}`}
-                            onClick={() => setFileCategoryFilter('all')}
-                          >
-                            Todos <span>{files.length}</span>
-                          </button>
-                          {FILE_CATEGORIES.filter((c) => fileCategoryCounts[c.key] > 0).map((c) => (
-                            <button
-                              key={c.key}
-                              type="button"
-                              role="tab"
-                              aria-selected={fileCategoryFilter === c.key}
-                              className={`puc-file-cat-chip${fileCategoryFilter === c.key ? ' is-active' : ''}`}
-                              onClick={() => setFileCategoryFilter(c.key)}
-                            >
-                              {c.label} <span>{fileCategoryCounts[c.key]}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {groupedFiles.length === 0 ? (
-                        <div className="puc-state">
-                          {files.length === 0
-                            ? 'Nenhum arquivo sincronizado. Use "Sincronização completa" para listar arquivos.'
-                            : 'Nenhum arquivo corresponde ao filtro atual.'}
-                        </div>
-                      ) : (
-                        groupedFiles.map((group) => (
-                          <details key={group.key} className="puc-folder-group" open>
-                            <summary className="puc-folder-summary">
-                              <span>{group.title}</span>
-                              <span className="puc-muted">{group.items.length}</span>
-                            </summary>
-                            <ul className="puc-file-list">
-                              {group.items.map(({ file: f, ext }) => {
-                                const originHint =
-                                  f.assignmentName ||
-                                  (f.originPath && f.originPath !== 'Raiz' && f.originPath !== group.title
-                                    ? f.originPath
-                                    : null);
-                                return (
-                                  <li key={f.id} className="puc-file-row">
-                                    <div className="puc-file-info">
-                                      <div className="puc-file-name-line">
-                                        {ext && <span className="puc-file-ext">{ext.toUpperCase()}</span>}
-                                        <span className="puc-file-name">{f.displayName}</span>
-                                      </div>
-                                      <span className="puc-muted puc-file-meta">
-                                        {originHint ? `${originHint} · ` : ''}
-                                        {f.size > 0 ? `${formatFileSize(f.size)} · ` : ''}
-                                        {formatSaoPauloDateTime(f.updatedAt)}
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      className="btn ghost"
-                                      disabled={downloadingKey !== null}
-                                      onClick={() =>
-                                        void triggerDownload(
-                                          `/api/puc/files/${f.id}/download`,
-                                          `file-${f.id}`
-                                        )
-                                      }
-                                    >
-                                      {downloadingKey === `file-${f.id}` ? 'Baixando...' : 'Baixar'}
-                                    </button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          </details>
-                        ))
-                      )}
-                    </div>
+                    <PucFilesTab
+                      key={selectedCourse.id}
+                      files={files}
+                      downloadingKey={downloadingKey}
+                      formatFileSize={formatFileSize}
+                      formatDateTime={formatSaoPauloDateTime}
+                      onDownload={(path, key) => void triggerDownload(path, key)}
+                    />
                   )}
                 </div>
               </>
