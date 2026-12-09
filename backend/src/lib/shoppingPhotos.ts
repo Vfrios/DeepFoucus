@@ -137,7 +137,8 @@ export function extractCloudinaryCloudName(rawValue: string | undefined): string
   const urlMatch = raw.match(/cloudinary\.com\/(?:v1_1\/)?([a-z0-9_-]+)/i);
   if (urlMatch?.[1] && urlMatch[1].toLowerCase() !== 'image') return urlMatch[1].trim();
 
-  // Valor direto como cloud_name (sem espaços ou barras)
+  // Valor direto como cloud_name (sem espaços ou barras; ignora API keys puramente numéricas)
+  if (/^\d+$/.test(raw)) return '';
   if (/^[a-z0-9_-]{2,80}$/i.test(raw)) return raw;
 
   return '';
@@ -145,9 +146,9 @@ export function extractCloudinaryCloudName(rawValue: string | undefined): string
 
 export function getCloudinaryPhotoConfig(): CloudinaryPhotoConfig {
   const cloudName =
-    extractCloudinaryCloudName(process.env.API_FOTO) ||
     extractCloudinaryCloudName(process.env.CLOUDINARY_CLOUD_NAME) ||
-    extractCloudinaryCloudName(process.env.CLOUDINARY_URL);
+    extractCloudinaryCloudName(process.env.CLOUDINARY_URL) ||
+    extractCloudinaryCloudName(process.env.API_FOTO);
 
   const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || 'estoque_app').trim() || 'estoque_app';
 
