@@ -1027,7 +1027,7 @@ export default function PageShopping() {
         {groups.map((group) => (
           <details
             key={group.key}
-            className={`pantry-sector-group${group.key === 'acabando' ? ' is-low-stock' : ''}`}
+            className="pantry-sector-group"
             open
           >
             <summary className="pantry-sector-summary">

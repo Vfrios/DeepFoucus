@@ -1,5 +1,4 @@
 export type PantrySectorKey =
-  | 'acabando'
   | 'laticinios'
   | 'carnes'
   | 'hortifruti'
@@ -9,7 +8,6 @@ export type PantrySectorKey =
   | 'outros';
 
 export const PANTRY_SECTORS: Array<{ key: PantrySectorKey; label: string }> = [
-  { key: 'acabando', label: 'Acabando' },
   { key: 'laticinios', label: 'Laticínios e Ovos' },
   { key: 'carnes', label: 'Carnes e Frios' },
   { key: 'hortifruti', label: 'Hortifrúti' },
@@ -75,13 +73,12 @@ export interface PantrySectorGroup<T> {
 export function groupPantryItems<T>(
   items: T[],
   getName: (item: T) => string,
-  getQty: (item: T) => number
+  _getQty?: (item: T) => number
 ): PantrySectorGroup<T>[] {
   const buckets = new Map<PantrySectorKey, T[]>();
 
   for (const item of items) {
-    const qty = getQty(item);
-    const key: PantrySectorKey = qty <= 1 ? 'acabando' : classifyPantrySector(getName(item));
+    const key: PantrySectorKey = classifyPantrySector(getName(item));
     const list = buckets.get(key) || [];
     list.push(item);
     buckets.set(key, list);
@@ -89,14 +86,7 @@ export function groupPantryItems<T>(
 
   return PANTRY_SECTORS.filter((s) => (buckets.get(s.key)?.length || 0) > 0).map((s) => {
     const list = buckets.get(s.key) || [];
-    const sorted = [...list].sort((a, b) => {
-      if (s.key === 'acabando') {
-        const qa = getQty(a);
-        const qb = getQty(b);
-        if (qa !== qb) return qa - qb;
-      }
-      return getName(a).localeCompare(getName(b), 'pt-BR');
-    });
+    const sorted = [...list].sort((a, b) => getName(a).localeCompare(getName(b), 'pt-BR'));
     return { key: s.key, label: s.label, items: sorted };
   });
 }

@@ -1158,3 +1158,105 @@
   color: #f87171;
   border-color: rgba(248, 113, 113, .35);
 }
+
+/* ---- Layout compacto para caber mais itens no Carrinho e na Dispensa ---- */
+.shopping-pantry-title {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.shopping-pantry-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.shopping-pantry-head-row h3 {
+  margin: 0;
+  line-height: 1.2;
+}
+
+.shopping-pantry-head-row .shopping-receipt-button {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+  gap: 5px;
+  align-self: center;
+  flex: none;
+}
+
+.shopping-pantry-head-row .shopping-receipt-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.shopping-list {
+  gap: 6px;
+}
+
+.shopping-list li {
+  min-height: 44px;
+  padding: 6px 10px;
+  gap: 8px;
+}
+
+.shopping-emoji {
+  width: 32px;
+  height: 32px;
+  font-size: 1.05rem;
+}
+
+.shopping-list li .task-text {
+  font-size: 0.92rem;
+}
+
+.shopping-list .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.pantry-qty-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.pantry-qty-value {
+  min-width: 28px;
+  height: 26px;
+  font-size: 0.85rem;
+}
+
+.pantry-sectors {
+  gap: 10px;
+}
+
+.guest-shopping-page .shopping-list {
+  gap: 8px;
+}
+
+.guest-shopping-page .shopping-list li {
+  min-height: 52px;
+  padding: 8px 10px;
+  gap: 10px;
+}
+
+.guest-shopping-page .shopping-emoji {
+  width: 40px;
+  height: 40px;
+  font-size: 1.4rem;
+}
+
+.guest-shopping-page .shopping-list .task-text {
+  font-size: 0.98rem;
+}
+
+.guest-shopping-page .shopping-list .icon-btn {
+  width: 34px;
+  height: 34px;
+}
