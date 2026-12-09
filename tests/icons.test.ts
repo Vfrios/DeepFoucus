@@ -52,7 +52,7 @@ test('matches product photo references across packaging/brand variations and bui
   assert.equal(m1.photo.canonicalKey, 'creme leite');
   assert.equal(
     m1.thumbUrl,
-    'https://res.cloudinary.com/demo/image/upload/w_150,h_150,c_fill,q_auto,f_auto/v12345/itens_mercado/creme.webp'
+    'https://res.cloudinary.com/demo/image/upload/w_150,h_150,c_fill,q_auto:eco,f_auto/v12345/itens_mercado/creme.webp'
   );
 
   const m2 = findBestPhotoMatch('Creme de Leite BH 200g', photos);
@@ -81,8 +81,8 @@ test('matches product photo references across packaging/brand variations and bui
   assert.equal(findBestPhotoMatch('Caixa de Leite', onlyCreme), null);
 
   assert.equal(
-    toCloudinaryThumbUrl('https://res.cloudinary.com/demo/image/upload/v1/a.jpg', 150),
-    'https://res.cloudinary.com/demo/image/upload/w_150,h_150,c_fill,q_auto,f_auto/v1/a.jpg'
+    toCloudinaryThumbUrl('https://res.cloudinary.com/demo/image/upload/v1/a.jpg', 96),
+    'https://res.cloudinary.com/demo/image/upload/w_96,h_96,c_fill,q_auto:eco,f_auto/v1/a.jpg'
   );
   assert.equal(extractCloudinaryCloudName('cloudinary://12345:secret@meu_cloud'), 'meu_cloud');
   assert.equal(extractCloudinaryCloudName('meu_cloud'), 'meu_cloud');

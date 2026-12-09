@@ -180,7 +180,7 @@ export function isValidProductImageUrl(rawUrl: unknown): rawUrl is string {
 
 export const isValidCloudinaryImageUrl = isValidProductImageUrl;
 
-export function toCloudinaryThumbUrl(url: string, size = 150): string {
+export function toCloudinaryThumbUrl(url: string, size = 96): string {
   const trimmed = String(url || '').trim();
   if (!trimmed) return '';
   const marker = '/image/upload/';
@@ -188,7 +188,7 @@ export function toCloudinaryThumbUrl(url: string, size = 150): string {
   if (idx === -1) return trimmed;
   const after = trimmed.slice(idx + marker.length);
   if (after.startsWith(`w_${size},`)) return trimmed;
-  return `${trimmed.slice(0, idx + marker.length)}w_${size},h_${size},c_fill,q_auto,f_auto/${after}`;
+  return `${trimmed.slice(0, idx + marker.length)}w_${size},h_${size},c_fill,q_auto:eco,f_auto/${after}`;
 }
 
 export function normalizeEan(raw: unknown): string {

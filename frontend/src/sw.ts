@@ -2,7 +2,9 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v15-modal-scroll-lock';
+const CACHE = 'wall-v16-thumb-cache';
+const THUMB_CACHE = 'wall-product-thumbs-v1';
+const THUMB_HOSTS = new Set(['res.cloudinary.com', 'images.openfoodfacts.org']);
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(
@@ -17,7 +19,9 @@ self.addEventListener('activate', (e: any) => {
   e.waitUntil(
     caches
       .keys()
-      .then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((ks) =>
+        Promise.all(ks.filter((k) => k !== CACHE && k !== THUMB_CACHE).map((k) => caches.delete(k)))
+      )
       .then(() => self.clients.claim())
   );
 });
@@ -25,8 +29,29 @@ self.addEventListener('activate', (e: any) => {
 self.addEventListener('fetch', (e: any) => {
   const req: Request = e.request;
   const url = new URL(req.url);
+  if (req.method !== 'GET') return;
+
+  // Miniaturas de produtos (Cloudinary / Open Food Facts): cache local por URL exata
+  // (cada foto nova gera uma URL nova, então o cache dura exatamente até a foto ser trocada)
+  if (THUMB_HOSTS.has(url.hostname)) {
+    e.respondWith(
+      caches.open(THUMB_CACHE).then((cache) =>
+        cache.match(req).then((hit) => {
+          if (hit) return hit;
+          return fetch(req).then((res) => {
+            if (res.ok || res.type === 'opaque') {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
   // API nunca é cacheada (dados sempre frescos); só GET same-origin
-  if (req.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   if (req.mode === 'navigate') {
     // Rede primeiro (sem HTTP cache); se offline, devolve o shell em cache

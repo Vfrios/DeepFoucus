@@ -946,7 +946,7 @@ export default function PageShopping() {
 
   const renderItemVisual = (item: ShoppingItem) => {
     const thumbUrl = item.imageUrl && !brokenThumbIds[item._id]
-      ? toCloudinaryThumbUrl(item.imageUrl, 150)
+      ? toCloudinaryThumbUrl(item.imageUrl, 96)
       : '';
     if (thumbUrl) {
       return (
@@ -955,7 +955,7 @@ export default function PageShopping() {
             src={thumbUrl}
             alt=""
             className="shopping-item-thumb"
-            loading="lazy"
+            decoding="async"
             onError={() => setBrokenThumbIds((prev) => ({ ...prev, [item._id]: true }))}
           />
         </span>
