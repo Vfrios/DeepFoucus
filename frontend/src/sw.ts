@@ -2,7 +2,7 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v11-modal-portal';
+const CACHE = 'wall-v12-edit-items-crud';
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(

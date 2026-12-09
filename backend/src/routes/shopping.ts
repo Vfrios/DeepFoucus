@@ -174,29 +174,130 @@ r.get('/photos', requireRole(['owner']), async (_req, res, next) => {
 
 r.patch('/photos/ean', requireRole(['owner']), async (req, res, next) => {
   try {
-    const canonicalKey = typeof req.body?.canonicalKey === 'string' ? req.body.canonicalKey.trim() : '';
+    const rawKey = typeof req.body?.canonicalKey === 'string' ? req.body.canonicalKey.trim() : '';
+    const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
     const rawEan = typeof req.body?.ean === 'string' ? req.body.ean.replace(/\D/g, '') : '';
-    if (!canonicalKey || rawEan.length < 8 || rawEan.length > 14) {
+    if ((!rawKey && !titulo) || rawEan.length < 8 || rawEan.length > 14) {
       res.status(400).json({ error: 'ean_ou_chave_invalida' });
       return;
     }
     const db = await getDb();
-    const updated = await db.collection('shopping_photos').findOneAndUpdate(
-      { canonicalKey },
-      {
-        $set: { ean: rawEan, updatedAt: new Date() },
-        $addToSet: { eans: rawEan },
-      },
-      { returnDocument: 'after' }
+    const photosCol = db.collection('shopping_photos');
+    const now = new Date();
+    const existing = rawKey ? await photosCol.findOne({ canonicalKey: rawKey }) : null;
+
+    let updated;
+    if (existing) {
+      updated = await photosCol.findOneAndUpdate(
+        { _id: existing._id },
+        {
+          $set: { ean: rawEan, updatedAt: now },
+          $addToSet: { eans: rawEan },
+        },
+        { returnDocument: 'after' }
+      );
+    } else {
+      const effectiveTitle = titulo || rawKey;
+      const profileKey = rawKey || ingredientKey(effectiveTitle);
+      const tokens = profileKey.split(/\s+/).filter(Boolean);
+      updated = await photosCol.findOneAndUpdate(
+        { canonicalKey: profileKey },
+        {
+          $set: {
+            canonicalKey: profileKey,
+            title: effectiveTitle,
+            tokens,
+            ean: rawEan,
+            updatedAt: now,
+          },
+          $setOnInsert: {
+            imageUrl: '',
+            createdAt: now,
+          },
+          $addToSet: { eans: rawEan },
+        },
+        { upsert: true, returnDocument: 'after' }
+      );
+    }
+
+    const eans = Array.from(
+      new Set([
+        ...(Array.isArray(updated?.eans) ? updated.eans : []),
+        ...(updated?.ean ? [updated.ean] : []),
+      ].filter(Boolean))
     );
-    if (!updated) {
-      res.status(404).json({ error: 'foto_nao_encontrada' });
+    res.json({ sucesso: true, canonicalKey: updated?.canonicalKey || rawKey, eans });
+  } catch (err) {
+    next(err);
+  }
+});
+
+r.patch('/photos/rename', requireRole(['owner']), async (req, res, next) => {
+  try {
+    const oldCanonicalKey = typeof req.body?.oldCanonicalKey === 'string' ? req.body.oldCanonicalKey.trim() : '';
+    const oldTitle = typeof req.body?.oldTitle === 'string' ? req.body.oldTitle.trim() : '';
+    const newTitle = typeof req.body?.newTitle === 'string' ? req.body.newTitle.trim() : '';
+    if (!newTitle || newTitle.length > 200 || (!oldCanonicalKey && !oldTitle)) {
+      res.status(400).json({ error: 'titulo_invalido' });
       return;
     }
-    const eans = Array.from(
-      new Set([...(Array.isArray(updated.eans) ? updated.eans : []), ...(updated.ean ? [updated.ean] : [])].filter(Boolean))
-    );
-    res.json({ sucesso: true, canonicalKey, eans });
+
+    const db = await getDb();
+    const photosCol = db.collection('shopping_photos');
+    const shoppingCol = db.collection<ShoppingItem>('shopping');
+    const newKey = ingredientKey(newTitle);
+    const newTokens = newKey.split(/\s+/).filter(Boolean);
+    const now = new Date();
+
+    const existingPhoto = oldCanonicalKey
+      ? await photosCol.findOne({ canonicalKey: oldCanonicalKey })
+      : null;
+
+    if (existingPhoto) {
+      const conflict = newKey !== existingPhoto.canonicalKey
+        ? await photosCol.findOne({ canonicalKey: newKey })
+        : null;
+      if (conflict) {
+        res.status(409).json({ error: 'ja_existe_item_com_esse_nome' });
+        return;
+      }
+      await photosCol.updateOne(
+        { _id: existingPhoto._id },
+        {
+          $set: {
+            canonicalKey: newKey,
+            title: newTitle,
+            tokens: newTokens,
+            updatedAt: now,
+          },
+        }
+      );
+    }
+
+    // Atualiza também o nome do item na lista/dispensa se existir com o nome antigo
+    if (oldTitle) {
+      const matchingItems = await shoppingCol.find().toArray();
+      const oldNorm = ingredientKey(oldTitle);
+      const toRename = matchingItems.filter((it) => ingredientKey(it.item) === oldNorm);
+      if (toRename.length > 0) {
+        await shoppingCol.bulkWrite(
+          toRename.map((it) => ({
+            updateOne: {
+              filter: { _id: it._id },
+              update: { $set: { item: newTitle, emoji: getItemEmoji(newTitle) } },
+            },
+          }))
+        );
+      }
+    }
+
+    notifyAndroid('RELOAD_SHOPPING');
+    res.json({
+      sucesso: true,
+      canonicalKey: newKey,
+      titulo: newTitle,
+      emoji: getItemEmoji(newTitle),
+    });
   } catch (err) {
     next(err);
   }
@@ -205,26 +306,43 @@ r.patch('/photos/ean', requireRole(['owner']), async (req, res, next) => {
 r.delete('/photos/:key', requireRole(['owner']), async (req, res, next) => {
   try {
     const canonicalKey = decodeURIComponent(String(req.params.key || '')).trim();
+    const tituloQuery = typeof req.query.titulo === 'string' ? req.query.titulo.trim() : '';
     if (!canonicalKey) {
       res.status(400).json({ error: 'chave_invalida' });
       return;
     }
     const db = await getDb();
     const photosCol = db.collection('shopping_photos');
+    const shoppingCol = db.collection<ShoppingItem>('shopping');
     const existing = await photosCol.findOne({ canonicalKey });
-    if (!existing) {
-      res.status(404).json({ error: 'foto_nao_encontrada' });
+
+    if (existing) {
+      await photosCol.deleteOne({ _id: existing._id });
+      if (typeof existing.imageUrl === 'string' && existing.imageUrl.trim()) {
+        await shoppingCol.updateMany(
+          { imageUrl: existing.imageUrl },
+          { $unset: { imageUrl: '' } }
+        );
+      }
+      notifyAndroid('RELOAD_SHOPPING');
+      res.json({ sucesso: true, canonicalKey });
       return;
     }
-    await photosCol.deleteOne({ canonicalKey });
-    if (typeof existing.imageUrl === 'string' && existing.imageUrl.trim()) {
-      await db.collection<ShoppingItem>('shopping').updateMany(
-        { imageUrl: existing.imageUrl },
-        { $unset: { imageUrl: '' } }
-      );
+
+    // Se o item não estava em shopping_photos (estava apenas em shopping sem foto), remove da lista shopping
+    const targetNorm = ingredientKey(tituloQuery || canonicalKey);
+    const items = await shoppingCol.find().toArray();
+    const idsToDelete = items
+      .filter((it) => ingredientKey(it.item) === targetNorm && it._id)
+      .map((it) => it._id!);
+    if (idsToDelete.length > 0) {
+      await shoppingCol.deleteMany({ _id: { $in: idsToDelete } });
       notifyAndroid('RELOAD_SHOPPING');
+      res.json({ sucesso: true, canonicalKey });
+      return;
     }
-    res.json({ sucesso: true, canonicalKey });
+
+    res.status(404).json({ error: 'item_nao_encontrado' });
   } catch (err) {
     next(err);
   }

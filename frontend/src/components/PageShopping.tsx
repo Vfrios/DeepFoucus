@@ -1253,8 +1253,8 @@ export default function PageShopping() {
           <button
             type="button"
             className="shopping-edit-photos-btn"
-            aria-label="Editar fotos dos itens"
-            title="Editar fotos dos itens"
+            aria-label="Editar itens"
+            title="Editar itens"
             onClick={() => setPhotoEditorOpen(true)}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

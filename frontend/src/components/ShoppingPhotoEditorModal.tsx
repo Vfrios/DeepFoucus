@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, TouchEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../lib/api';
 import {
@@ -25,6 +25,9 @@ interface ShoppingPhotoEditorModalProps {
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
+const SWIPE_DELETE_THRESHOLD = 92;
+const SWIPE_MAX_OFFSET = 132;
+
 export function ShoppingPhotoEditorModal({
   open,
   photoConfig,
@@ -37,6 +40,11 @@ export function ShoppingPhotoEditorModal({
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [barcodeTarget, setBarcodeTarget] = useState<PhotoCatalogEntry | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [swipeKey, setSwipeKey] = useState<string | null>(null);
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const swipeStartRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
   const targetTitleRef = useRef<{ canonicalKey: string | null; titulo: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -46,12 +54,16 @@ export function ShoppingPhotoEditorModal({
     setLoading(true);
     setNewTitle('');
     setBarcodeTarget(null);
+    setEditingKey(null);
+    setEditingDraft('');
+    setSwipeKey(null);
+    setSwipeOffset(0);
     api<{ items: PhotoCatalogEntry[] }>('/shopping/photos')
       .then((res) => {
         if (active) setItems(Array.isArray(res.items) ? res.items : []);
       })
       .catch(() => {
-        if (active) onNotify('Não foi possível carregar as fotos.', 'error');
+        if (active) onNotify('Não foi possível carregar os itens.', 'error');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -92,39 +104,130 @@ export function ShoppingPhotoEditorModal({
 
     setSavingKey(target.canonicalKey);
     try {
-      const res = await api<{ eans: string[] }>('/shopping/photos/ean', {
+      const res = await api<{ canonicalKey: string; eans: string[] }>('/shopping/photos/ean', {
         method: 'PATCH',
-        body: JSON.stringify({ canonicalKey: target.canonicalKey, ean }),
+        body: JSON.stringify({
+          canonicalKey: target.canonicalKey,
+          titulo: target.titulo,
+          ean,
+        }),
       });
       setItems((prev) =>
         prev.map((entry) =>
-          entry.canonicalKey === target.canonicalKey ? { ...entry, eans: res.eans } : entry
+          entry.canonicalKey === target.canonicalKey
+            ? { ...entry, canonicalKey: res.canonicalKey || entry.canonicalKey, eans: res.eans }
+            : entry
         )
       );
       onNotify(`Código ${ean} vinculado a "${target.titulo}"`);
     } catch {
-      onNotify('Salve uma foto para este item antes de vincular o código de barras.', 'error');
+      onNotify('Não foi possível vincular o código de barras.', 'error');
     } finally {
       setSavingKey(null);
     }
   };
 
-  const handleDeletePhoto = async (entry: PhotoCatalogEntry) => {
-    if (savingKey !== null || !entry.imageUrl) return;
-    if (!window.confirm(`Remover a foto cadastrada de "${entry.titulo}"?`)) return;
+  const startRename = (entry: PhotoCatalogEntry) => {
+    if (savingKey !== null) return;
+    setEditingKey(entry.canonicalKey);
+    setEditingDraft(entry.titulo);
+  };
+
+  const commitRename = async (entry: PhotoCatalogEntry) => {
+    const nextTitle = editingDraft.trim();
+    setEditingKey(null);
+    setEditingDraft('');
+    if (!nextTitle || nextTitle === entry.titulo) return;
 
     setSavingKey(entry.canonicalKey);
     try {
-      await api(`/shopping/photos/${encodeURIComponent(entry.canonicalKey)}`, {
-        method: 'DELETE',
-      });
-      setItems((prev) => prev.filter((item) => item.canonicalKey !== entry.canonicalKey));
+      const res = await api<{ canonicalKey: string; titulo: string; emoji: string }>(
+        '/shopping/photos/rename',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            oldCanonicalKey: entry.canonicalKey,
+            oldTitle: entry.titulo,
+            newTitle: nextTitle,
+          }),
+        }
+      );
+      setItems((prev) =>
+        prev
+          .map((item) =>
+            item.canonicalKey === entry.canonicalKey
+              ? { ...item, canonicalKey: res.canonicalKey, titulo: res.titulo, emoji: res.emoji }
+              : item
+          )
+          .sort((a, b) => a.titulo.localeCompare(b.titulo, 'pt-BR'))
+      );
       onPhotoUpdated();
-      onNotify(`Foto removida: ${entry.titulo}`);
+      onNotify(`Item renomeado para "${res.titulo}"`);
     } catch {
-      onNotify('Não foi possível remover a foto.', 'error');
+      onNotify('Não foi possível renomear o item.', 'error');
     } finally {
       setSavingKey(null);
+    }
+  };
+
+  const handleDeleteEntry = async (entry: PhotoCatalogEntry) => {
+    if (savingKey !== null) return;
+    if (!window.confirm(`Excluir "${entry.titulo}"?`)) return;
+
+    setSavingKey(entry.canonicalKey);
+    try {
+      await api(
+        `/shopping/photos/${encodeURIComponent(entry.canonicalKey)}?titulo=${encodeURIComponent(entry.titulo)}`,
+        { method: 'DELETE' }
+      );
+      setItems((prev) => prev.filter((item) => item.canonicalKey !== entry.canonicalKey));
+      onPhotoUpdated();
+      onNotify(`Item excluído: ${entry.titulo}`);
+    } catch {
+      onNotify('Não foi possível excluir o item.', 'error');
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleTouchStart = (entry: PhotoCatalogEntry, event: TouchEvent<HTMLDivElement>) => {
+    if (savingKey !== null || editingKey === entry.canonicalKey) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    swipeStartRef.current = { x: touch.clientX, y: touch.clientY, locked: null };
+    setSwipeKey(entry.canonicalKey);
+    setSwipeOffset(0);
+  };
+
+  const handleTouchMove = (entry: PhotoCatalogEntry, event: TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    if (!start || swipeKey !== entry.canonicalKey) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+
+    if (!start.locked) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        start.locked = 'x';
+      } else if (Math.abs(dy) > 10) {
+        start.locked = 'y';
+      }
+    }
+
+    if (start.locked === 'x') {
+      const clamped = Math.max(0, Math.min(SWIPE_MAX_OFFSET, dx));
+      setSwipeOffset(clamped);
+    }
+  };
+
+  const handleTouchEnd = (entry: PhotoCatalogEntry) => {
+    const shouldDelete = swipeKey === entry.canonicalKey && swipeOffset >= SWIPE_DELETE_THRESHOLD;
+    swipeStartRef.current = null;
+    setSwipeKey(null);
+    setSwipeOffset(0);
+    if (shouldDelete) {
+      void handleDeleteEntry(entry);
     }
   };
 
@@ -187,7 +290,7 @@ export function ShoppingPhotoEditorModal({
         setNewTitle('');
       }
       onPhotoUpdated();
-      onNotify(target.canonicalKey === null ? `Foto cadastrada: ${nextTitle}` : `Foto atualizada: ${nextTitle}`);
+      onNotify(target.canonicalKey === null ? `Item cadastrado: ${nextTitle}` : `Foto atualizada: ${nextTitle}`);
     } catch (cause) {
       onNotify(
         cause instanceof Error ? cause.message : 'Não foi possível salvar a foto.',
@@ -204,13 +307,13 @@ export function ShoppingPhotoEditorModal({
         className="shopping-barcode-backdrop"
         role="dialog"
         aria-modal="true"
-        aria-label="Editar fotos dos itens"
+        aria-label="Editar itens"
         onClick={onClose}
       >
         <div className="shopping-barcode-modal shopping-photo-editor-modal" onClick={(e) => e.stopPropagation()}>
           <div className="shopping-barcode-head">
-            <h3>Editar fotos</h3>
-            <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar editor de fotos">
+            <h3>Editar itens</h3>
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar editor de itens">
               ✕
             </button>
           </div>
@@ -233,6 +336,8 @@ export function ShoppingPhotoEditorModal({
             </button>
           </form>
 
+          <p className="shopping-editor-tip">Toque na foto ou no nome para editar · Arraste → para excluir</p>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -251,67 +356,98 @@ export function ShoppingPhotoEditorModal({
             <ul className="shopping-photo-editor-list">
               {items.map((entry) => {
                 const isSaving = savingKey === entry.canonicalKey;
+                const isEditing = editingKey === entry.canonicalKey;
+                const offset = swipeKey === entry.canonicalKey ? swipeOffset : 0;
+                const readyToDelete = offset >= SWIPE_DELETE_THRESHOLD;
                 return (
-                  <li key={entry.canonicalKey} className="shopping-photo-editor-item">
-                    <button
-                      type="button"
-                      className={`shopping-photo-editor-row${isSaving ? ' is-saving' : ''}`}
-                      disabled={savingKey !== null}
-                      onClick={() => handlePickPhoto(entry)}
+                  <li key={entry.canonicalKey} className="shopping-photo-editor-swipe-wrap">
+                    <div
+                      className={`shopping-photo-editor-swipe-bg${readyToDelete ? ' is-armed' : ''}`}
+                      aria-hidden="true"
                     >
-                      <span className={`shopping-emoji${entry.thumbUrl ? ' has-photo' : ''}`} aria-hidden="true">
-                        {entry.thumbUrl ? (
-                          <img src={entry.thumbUrl} alt="" className="shopping-item-thumb" loading="lazy" />
-                        ) : (
-                          entry.emoji || '📦'
-                        )}
-                      </span>
-                      <span className="shopping-photo-editor-info">
-                        <span className="shopping-photo-editor-name">
-                          {isSaving ? `Atualizando ${entry.titulo}...` : entry.titulo}
+                      <span>{readyToDelete ? 'Solte para excluir' : 'Excluir'}</span>
+                    </div>
+                    <div
+                      className={`shopping-photo-editor-card${isSaving ? ' is-saving' : ''}`}
+                      style={offset > 0 ? { transform: `translateX(${offset}px)`, transition: 'none' } : undefined}
+                      onTouchStart={(e) => handleTouchStart(entry, e)}
+                      onTouchMove={(e) => handleTouchMove(entry, e)}
+                      onTouchEnd={() => handleTouchEnd(entry)}
+                      onTouchCancel={() => handleTouchEnd(entry)}
+                    >
+                      <button
+                        type="button"
+                        className="shopping-photo-editor-avatar-btn"
+                        disabled={savingKey !== null}
+                        aria-label={`Alterar foto de ${entry.titulo}`}
+                        title="Alterar foto"
+                        onClick={() => handlePickPhoto(entry)}
+                      >
+                        <span className={`shopping-emoji${entry.thumbUrl ? ' has-photo' : ''}`} aria-hidden="true">
+                          {entry.thumbUrl ? (
+                            <img src={entry.thumbUrl} alt="" className="shopping-item-thumb" loading="lazy" />
+                          ) : (
+                            entry.emoji || '📦'
+                          )}
                         </span>
+                      </button>
+
+                      <div className="shopping-photo-editor-info">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            className="shopping-photo-editor-name-input"
+                            value={editingDraft}
+                            maxLength={120}
+                            autoFocus
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onBlur={() => void commitRename(entry)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRename(entry);
+                              } else if (e.key === 'Escape') {
+                                setEditingKey(null);
+                                setEditingDraft('');
+                              }
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="shopping-photo-editor-name-btn"
+                            disabled={savingKey !== null}
+                            title="Toque para renomear"
+                            onClick={() => startRename(entry)}
+                          >
+                            {isSaving ? `Salvando ${entry.titulo}...` : entry.titulo}
+                          </button>
+                        )}
                         <span className="shopping-photo-editor-ean">
                           {entry.eans.length > 0 ? entry.eans.join(' · ') : 'Sem barcode'}
                         </span>
-                      </span>
-                    </button>
-                    {entry.imageUrl && (
-                      <>
-                        <button
-                          type="button"
-                          className="shopping-photo-editor-ean-btn"
-                          disabled={savingKey !== null}
-                          aria-label={`Vincular código de barras em ${entry.titulo}`}
-                          title="Vincular código de barras (EAN)"
-                          onClick={() => setBarcodeTarget(entry)}
-                        >
-                          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-                            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-                            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-                            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-                            <path d="M7 8v8" />
-                            <path d="M11 8v8" />
-                            <path d="M14 8v8" />
-                            <path d="M17 8v8" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          className="shopping-photo-editor-del-btn"
-                          disabled={savingKey !== null}
-                          aria-label={`Excluir foto de ${entry.titulo}`}
-                          title="Excluir foto cadastrada"
-                          onClick={() => void handleDeletePhoto(entry)}
-                        >
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M3 6h18" />
-                            <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                          </svg>
-                        </button>
-                      </>
-                    )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="shopping-photo-editor-ean-btn"
+                        disabled={savingKey !== null}
+                        aria-label={`Adicionar código de barras em ${entry.titulo}`}
+                        title="Adicionar código de barras (EAN)"
+                        onClick={() => setBarcodeTarget(entry)}
+                      >
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                          <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                          <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                          <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                          <path d="M7 8v8" />
+                          <path d="M11 8v8" />
+                          <path d="M14 8v8" />
+                          <path d="M17 8v8" />
+                        </svg>
+                      </button>
+                    </div>
                   </li>
                 );
               })}
