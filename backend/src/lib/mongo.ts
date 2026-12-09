@@ -131,6 +131,10 @@ export function getDb(): Promise<Db> {
 
       // Briefing da manhã (cache diário + histórico para anti-repetição)
       await d.collection('briefings').createIndex({ dateKey: 1 }, { unique: true });
+      await d.collection('shopping_photos').createIndex({ canonicalKey: 1 }, { unique: true });
+      await d.collection('shopping_photos').createIndex({ ean: 1 });
+      await d.collection('shopping_photos').createIndex({ eans: 1 });
+      await d.collection('shopping_icon_cache').createIndex({ canonicalKey: 1 }, { unique: true });
 
       db = d;
       return d;

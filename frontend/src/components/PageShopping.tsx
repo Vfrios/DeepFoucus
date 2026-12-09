@@ -643,13 +643,7 @@ export default function PageShopping() {
       }
 
       if (!res.needsPhoto && res.imageUrl && res.titulo) {
-        // Produto encontrado COM foto real -> salva na memória se veio do Open Food Facts
-        if (res.source === 'openfoodfacts') {
-          void api('/shopping/photos', {
-            method: 'POST',
-            body: JSON.stringify({ titulo: res.titulo, imageUrl: res.imageUrl, ean: res.ean || ean }),
-          }).catch(() => {});
-        }
+        // Backend já persistiu [foto, nome, barcode] no MongoDB automaticamente
         setDraftPhotoUrls((prev) => ({ ...prev, [status]: res.imageUrl }));
         setMatchedPhotos((prev) => ({
           ...prev,

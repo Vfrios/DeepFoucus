@@ -346,21 +346,47 @@ export async function lookupProductByEan(
           !/invalid|placeholder|no[-_]?image|\/icons\//i.test(rawImg);
 
         if (hasRealPhoto && titulo) {
-          return {
-            found: true,
-            source: 'openfoodfacts',
-            ean,
-            titulo,
-            imageUrl: rawImg,
-            thumbUrl: rawImg,
-            needsPhoto: false,
-          };
+          // Já salva automaticamente [foto, nome, barcode] no MongoDB para a próxima leitura cair direto na 1ª busca
+          try {
+            const persisted = await upsertShoppingPhoto(db, {
+              titulo,
+              imageUrl: rawImg,
+              ean,
+            });
+            return {
+              found: true,
+              source: 'openfoodfacts',
+              ean,
+              titulo: persisted.photo.title,
+              imageUrl: persisted.photo.imageUrl,
+              thumbUrl: persisted.thumbUrl,
+              needsPhoto: false,
+            };
+          } catch {
+            return {
+              found: true,
+              source: 'openfoodfacts',
+              ean,
+              titulo,
+              imageUrl: rawImg,
+              thumbUrl: rawImg,
+              needsPhoto: false,
+            };
+          }
         }
 
-        // Open Food Facts achou o nome, mas SEM foto -> verifica se já temos foto compatível na nossa memória!
+        // Open Food Facts achou o nome, mas SEM foto -> verifica se já temos foto compatível na nossa memória
+        // e já vincula este barcode para a próxima leitura ser instantânea pela 1ª busca
         if (titulo) {
           const memoryByName = await matchShoppingPhoto(db, titulo);
           if (memoryByName) {
+            await photosCol.updateOne(
+              { canonicalKey: memoryByName.photo.canonicalKey },
+              {
+                $set: { ean, updatedAt: new Date() },
+                $addToSet: { eans: ean },
+              }
+            );
             return {
               found: true,
               source: 'memory',
