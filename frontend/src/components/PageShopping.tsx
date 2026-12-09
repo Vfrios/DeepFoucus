@@ -1289,11 +1289,14 @@ export default function PageShopping() {
 
       {tab === 'dispensa' && <section className="shopping-panel">
         <div className="shopping-section-title shopping-pantry-title">
-          <div><h3>Na sua casa</h3><p>Somente estes itens serão considerados ao criar receitas.</p></div>
-          <button className="btn ghost shopping-receipt-button" type="button" onClick={() => receiptInputRef.current?.click()}>
-            <CameraIcon />
-            Escanear nota
-          </button>
+          <div className="shopping-pantry-head-row">
+            <h3>Na sua casa</h3>
+            <button className="btn ghost shopping-receipt-button" type="button" onClick={() => receiptInputRef.current?.click()}>
+              <CameraIcon />
+              Escanear nota
+            </button>
+          </div>
+          <p>Somente estes itens serão considerados ao criar receitas.</p>
         </div>
         {renderAddForm('dispensa')}
         {renderPantryList(lists.dispensa, 'Sua dispensa está vazia.')}
