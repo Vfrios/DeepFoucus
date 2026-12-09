@@ -12,6 +12,7 @@ import {
   type CloudinaryPhotoConfig,
   type MatchedShoppingPhoto,
 } from '../lib/cloudinaryPhoto';
+import { ShoppingBarcodeModal } from './ShoppingBarcodeModal';
 
 type ShoppingTab = 'carrinho' | 'dispensa' | 'receitas';
 type ShoppingStatus = Exclude<ShoppingTab, 'receitas'>;
@@ -232,6 +233,16 @@ export default function PageShopping() {
     dispensa: null,
   });
   const [uploadingPhotoStatus, setUploadingPhotoStatus] = useState<ShoppingStatus | null>(null);
+  const [barcodeModalStatus, setBarcodeModalStatus] = useState<ShoppingStatus | null>(null);
+  const [lookingUpEan, setLookingUpEan] = useState(false);
+  const [draftEans, setDraftEans] = useState<Record<ShoppingStatus, string | null>>({
+    carrinho: null,
+    dispensa: null,
+  });
+  const [needsPhotoFlags, setNeedsPhotoFlags] = useState<Record<ShoppingStatus, boolean>>({
+    carrinho: false,
+    dispensa: false,
+  });
   const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
   const photoInputRefs = useRef<Record<ShoppingStatus, HTMLInputElement | null>>({
     carrinho: null,
@@ -581,6 +592,8 @@ export default function PageShopping() {
     setQuantities((current) => ({ ...current, [status]: '1' }));
     setDraftPhotoUrls((current) => ({ ...current, [status]: null }));
     setMatchedPhotos((current) => ({ ...current, [status]: null }));
+    setDraftEans((current) => ({ ...current, [status]: null }));
+    setNeedsPhotoFlags((current) => ({ ...current, [status]: false }));
 
     queueMutation(key, async () => {
       try {
@@ -603,6 +616,67 @@ export default function PageShopping() {
       }
     });
   };
+
+  const handleBarcodeDetected = useCallback(async (ean: string) => {
+    const status = barcodeModalStatus;
+    if (!status) return;
+    setLookingUpEan(true);
+    try {
+      const res = await api<{
+        found: boolean;
+        source: 'memory' | 'openfoodfacts' | 'not_found';
+        ean: string;
+        titulo: string | null;
+        imageUrl: string | null;
+        thumbUrl: string | null;
+        needsPhoto: boolean;
+      }>(`/shopping/photos/ean/${encodeURIComponent(ean)}`);
+
+      setBarcodeModalStatus(null);
+      setDraftEans((prev) => ({ ...prev, [status]: res.ean || ean }));
+
+      if (res.titulo) {
+        setNewItems((prev) => ({ ...prev, [status]: res.titulo || '' }));
+      }
+
+      if (!res.needsPhoto && res.imageUrl && res.titulo) {
+        // Produto encontrado COM foto real -> salva na memória se veio do Open Food Facts
+        if (res.source === 'openfoodfacts') {
+          void api('/shopping/photos', {
+            method: 'POST',
+            body: JSON.stringify({ titulo: res.titulo, imageUrl: res.imageUrl, ean: res.ean || ean }),
+          }).catch(() => {});
+        }
+        setDraftPhotoUrls((prev) => ({ ...prev, [status]: res.imageUrl }));
+        setMatchedPhotos((prev) => ({
+          ...prev,
+          [status]: {
+            titulo: res.titulo!,
+            canonicalKey: res.titulo!.toLowerCase(),
+            imageUrl: res.imageUrl!,
+            thumbUrl: res.thumbUrl || toCloudinaryThumbUrl(res.imageUrl!, 150),
+          },
+        }));
+        setNeedsPhotoFlags((prev) => ({ ...prev, [status]: false }));
+        showToast(`Produto encontrado com foto: ${res.titulo}`);
+      } else {
+        // Regra obrigatória de foto: produto não existe ou veio sem foto no Open Food Facts
+        setDraftPhotoUrls((prev) => ({ ...prev, [status]: null }));
+        setMatchedPhotos((prev) => ({ ...prev, [status]: null }));
+        setNeedsPhotoFlags((prev) => ({ ...prev, [status]: true }));
+        if (res.titulo) {
+          showToast(`"${res.titulo}" veio sem foto — toque na câmera à esquerda para fotografar!`, 'error');
+        } else {
+          showToast('Código não encontrado — digite o nome e toque na câmera para fotografar.', 'error');
+        }
+      }
+    } catch {
+      setBarcodeModalStatus(null);
+      showToast('Não foi possível consultar o código de barras.', 'error');
+    } finally {
+      setLookingUpEan(false);
+    }
+  }, [barcodeModalStatus]);
 
   const handleItemPhotoSelected = async (status: ShoppingStatus, event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -633,11 +707,13 @@ export default function PageShopping() {
           body: JSON.stringify({
             titulo: itemName,
             imageUrl: secureUrl,
+            ...(draftEans[status] ? { ean: draftEans[status] } : {}),
           }),
         }
       );
       setDraftPhotoUrls((prev) => ({ ...prev, [status]: saved.photo.imageUrl }));
       setMatchedPhotos((prev) => ({ ...prev, [status]: saved.photo }));
+      setNeedsPhotoFlags((prev) => ({ ...prev, [status]: false }));
       showToast(`Foto salva para "${itemName}"!`);
       if (saved.propagatedCount > 0) {
         void load();
@@ -1014,14 +1090,22 @@ export default function PageShopping() {
       : matched?.thumbUrl || '';
     const isUploading = uploadingPhotoStatus === status;
     const alreadyHasPhoto = Boolean(matched || draftPhotoUrls[status]);
-    const photoButtonDisabled = !hasName || isUploading || alreadyHasPhoto;
-    const photoButtonTitle = !hasName
-      ? 'Digite o nome do item primeiro para liberar a foto'
+    const needsPhotoHighlight = needsPhotoFlags[status] && hasName && !alreadyHasPhoto;
+    // Detecção automática pelo contexto (zero cliques):
+    // - Campo vazio -> Scanner de Código de Barras (EAN)
+    // - Campo digitado sem foto -> Câmera (upload Cloudinary)
+    // - Campo digitado com foto -> Miniatura (evita duplicação)
+    const isBarcodeMode = !hasName;
+    const photoButtonDisabled = isUploading || (hasName && alreadyHasPhoto);
+    const photoButtonTitle = isBarcodeMode
+      ? 'Escanear código de barras (EAN)'
       : isUploading
         ? 'Enviando foto...'
         : alreadyHasPhoto
           ? `Foto já cadastrada (${matched?.titulo || itemName}) — será usada automaticamente`
-          : 'Tirar ou escolher foto para este item';
+          : needsPhotoHighlight
+            ? 'Produto sem foto no catálogo — toque aqui para tirar a foto'
+            : 'Tirar ou escolher foto para este item';
 
     return (
       <form ref={status === 'carrinho' ? shoppingListFormRef : undefined} className="shopping-add" onSubmit={(event) => void addItem(event, status)}>
@@ -1039,14 +1123,31 @@ export default function PageShopping() {
         />
         <button
           type="button"
-          className={`shopping-photo-btn${previewUrl ? ' has-preview' : ''}${isUploading ? ' is-uploading' : ''}`}
+          className={`shopping-photo-btn${previewUrl ? ' has-preview' : ''}${isUploading ? ' is-uploading' : ''}${needsPhotoHighlight ? ' needs-photo' : ''}`}
           disabled={photoButtonDisabled}
           aria-label={photoButtonTitle}
           title={photoButtonTitle}
-          onClick={() => photoInputRefs.current[status]?.click()}
+          onClick={() => {
+            if (isBarcodeMode) {
+              setBarcodeModalStatus(status);
+            } else {
+              photoInputRefs.current[status]?.click();
+            }
+          }}
         >
           {previewUrl ? (
             <img src={previewUrl} alt="" className="shopping-photo-btn-thumb" />
+          ) : isBarcodeMode ? (
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+              <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+              <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+              <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+              <path d="M7 8v8" />
+              <path d="M11 8v8" />
+              <path d="M14 8v8" />
+              <path d="M17 8v8" />
+            </svg>
           ) : (
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -1210,6 +1311,13 @@ export default function PageShopping() {
           </div>
         </div>
       )}
+
+      <ShoppingBarcodeModal
+        open={barcodeModalStatus !== null}
+        loading={lookingUpEan}
+        onClose={() => setBarcodeModalStatus(null)}
+        onDetected={(ean) => void handleBarcodeDetected(ean)}
+      />
 
       {receiptOpen && (
         <div className="shopping-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="shopping-receipt-title">

@@ -9,6 +9,7 @@ import {
   getCloudinaryPhotoConfig,
   isValidCloudinaryImageUrl,
   listShoppingPhotos,
+  lookupProductByEan,
   matchShoppingPhoto,
   toCloudinaryThumbUrl,
   upsertShoppingPhoto,
@@ -103,11 +104,22 @@ r.get('/photos/match', async (req, res, next) => {
   }
 });
 
+r.get('/photos/ean/:code', async (req, res, next) => {
+  try {
+    const db = await getDb();
+    const result = await lookupProductByEan(db, req.params.code);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 r.post('/photos', async (req, res, next) => {
   try {
     const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const iconKey = typeof req.body?.iconKey === 'string' ? req.body.iconKey.trim() : null;
+    const ean = typeof req.body?.ean === 'string' ? req.body.ean.trim() : null;
 
     if (!titulo || titulo.length > 200) {
       res.status(400).json({ error: 'titulo_invalido' });
@@ -119,7 +131,7 @@ r.post('/photos', async (req, res, next) => {
     }
 
     const db = await getDb();
-    const saved = await upsertShoppingPhoto(db, { titulo, imageUrl, iconKey });
+    const saved = await upsertShoppingPhoto(db, { titulo, imageUrl, iconKey, ean });
     if (saved.propagatedCount > 0) {
       notifyAndroid('RELOAD_SHOPPING');
     }

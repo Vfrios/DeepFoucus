@@ -1,4 +1,6 @@
 import type { Db, ObjectId } from 'mongodb';
+import { callAI } from './ai';
+import { getItemEmoji } from './icons';
 import type { ShoppingItem } from './shopping';
 
 export interface ShoppingPhotoDoc {
@@ -7,6 +9,8 @@ export interface ShoppingPhotoDoc {
   title: string;
   tokens: string[];
   imageUrl: string;
+  ean?: string | null;
+  eans?: string[];
   iconKey?: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -29,6 +33,16 @@ export interface PhotoMatchResult {
   score: number;
 }
 
+export interface EanLookupResult {
+  found: boolean;
+  source: 'memory' | 'openfoodfacts' | 'not_found';
+  ean: string;
+  titulo: string | null;
+  imageUrl: string | null;
+  thumbUrl: string | null;
+  needsPhoto: boolean;
+}
+
 const PACKAGING_AND_STOPWORDS = new Set([
   'a', 'o', 'as', 'os', 'um', 'uma', 'uns', 'umas',
   'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'nos', 'nas',
@@ -41,6 +55,30 @@ const PACKAGING_AND_STOPWORDS = new Set([
 ]);
 
 const MEASURE_TOKEN_RE = /^\d+(?:[.,]\d+)?(?:kg|g|gr|mg|ml|l|lt|litro|litros|un|und|rolo|rolos|cm|mm|m)?$/;
+
+// Qualificadores que transformam um item base de 1 palavra em outro produto completamente diferente
+// Calibrado nos 20 pares críticos de supermercado
+const DISTINCT_PRODUCT_QUALIFIERS = new Set([
+  // Leite / Creme / Laticínios
+  'condensado', 'po', 'coco', 'soja', 'aveia', 'amendoa', 'fermentado',
+  'dental', 'avela', 'corporal', 'facial', 'capilar', 'pentear', 'hidratante',
+  // Água / Limpeza / Papel / Saco / Pano / Esponja / Escova / Cera
+  'sanitaria', 'oxigenada', 'tonica', 'mineral',
+  'higienico', 'toalha', 'aluminio', 'manteiga', 'filme', 'sulfite',
+  'lixo', 'freezer', 'prato', 'chao', 'louca', 'banho', 'aco', 'dente', 'cabelo',
+  'liquida', 'liquido', 'depilatoria', 'barra',
+  // Farinhas / Pães / Molhos / Óleos / Vinagres / Sal / Açúcar / Suco / Café / Batata / Milho
+  'trigo', 'mandioca', 'rosca', 'milho', 'arroz',
+  'queijo', 'forma', 'alho', 'mel', 'batata',
+  'tomate', 'shoyu', 'ingle', 'pimenta', 'barbecue', 'branco', 'madeira',
+  'oliva', 'girassol', 'canola', 'gergelim',
+  'maca', 'alcool', 'vinho', 'balsamico',
+  'refinado', 'grosso', 'mascavo', 'cristal', 'demerara',
+  'uva', 'laranja', 'limao', 'filtro', 'capsula', 'soluvel',
+  'inglesa', 'doce', 'palha', 'frita', 'verde', 'pipoca',
+  'ralado', 'cremoso', 'fatiado', 'moida', 'seca', 'sol',
+  'instantaneo', 'parafuso', 'penne', 'espaguete', 'lasanha',
+]);
 
 function singularizePtToken(token: string): string {
   if (token.length <= 3) return token;
@@ -120,7 +158,7 @@ export function getCloudinaryPhotoConfig(): CloudinaryPhotoConfig {
   };
 }
 
-export function isValidCloudinaryImageUrl(rawUrl: unknown): rawUrl is string {
+export function isValidProductImageUrl(rawUrl: unknown): rawUrl is string {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 600) return false;
@@ -128,11 +166,18 @@ export function isValidCloudinaryImageUrl(rawUrl: unknown): rawUrl is string {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
-    return host === 'res.cloudinary.com' || host.endsWith('.cloudinary.com');
+    return (
+      host === 'res.cloudinary.com' ||
+      host.endsWith('.cloudinary.com') ||
+      host === 'images.openfoodfacts.org' ||
+      host.endsWith('.openfoodfacts.org')
+    );
   } catch {
     return false;
   }
 }
+
+export const isValidCloudinaryImageUrl = isValidProductImageUrl;
 
 export function toCloudinaryThumbUrl(url: string, size = 150): string {
   const trimmed = String(url || '').trim();
@@ -145,20 +190,12 @@ export function toCloudinaryThumbUrl(url: string, size = 150): string {
   return `${trimmed.slice(0, idx + marker.length)}w_${size},h_${size},c_fill,q_auto,f_auto/${after}`;
 }
 
-// Qualificadores que transformam um item base de 1 palavra em outro produto completamente diferente
-// Ex.: "leite" != "leite condensado" / "leite em po"; "agua" != "agua sanitaria"; "papel" != "papel higienico"
-const DISTINCT_PRODUCT_QUALIFIERS = new Set([
-  'condensado', 'po', 'coco', 'soja', 'aveia', 'amendoa', 'fermentado',
-  'sanitaria', 'oxigenada', 'tonica', 'coco',
-  'higienico', 'toalha', 'aluminio', 'manteiga', 'filme', 'sulfite',
-  'trigo', 'mandioca', 'rosca', 'milho', 'aveia', 'arroz',
-  'queijo', 'forma', 'alho', 'mel', 'batata',
-  'tomate', 'shoyu', 'ingles', 'pimenta', 'barbecue', 'branco', 'madeira',
-  'oliva', 'girassol', 'canola', 'gergelim',
-  'ralado', 'cremoso', 'fatiado',
-  'moida', 'seca', 'sol',
-  'instantaneo', 'parafuso', 'penne', 'espaguete', 'lasanha',
-]);
+export function normalizeEan(raw: unknown): string {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 14) return '';
+  return digits;
+}
 
 export function findBestPhotoMatch(
   itemName: string,
@@ -201,8 +238,10 @@ export function findBestPhotoMatch(
         // 3) Todos os tokens do item estão contidos na foto (ex.: item "creme leite" vs foto "creme leite piracanjuba")
         const photoTokenSet = new Set(photoProfile.tokens);
         const itemInPhoto = itemProfile.tokens.every((t) => photoTokenSet.has(t));
-        if (itemInPhoto && itemProfile.tokens.length >= 2) {
-          score = 350 + itemProfile.tokens.length * 40 - (photoProfile.tokens.length - itemProfile.tokens.length) * 10;
+        const extraPhotoTokens = photoProfile.tokens.filter((t) => !itemTokenSet.has(t));
+        const hasDistinctExtra = extraPhotoTokens.some((t) => DISTINCT_PRODUCT_QUALIFIERS.has(t));
+        if (itemInPhoto && itemProfile.tokens.length >= 2 && !hasDistinctExtra) {
+          score = 350 + itemProfile.tokens.length * 40 - extraPhotoTokens.length * 10;
         }
       }
     }
@@ -235,38 +274,164 @@ export async function matchShoppingPhoto(
   return findBestPhotoMatch(itemName, photos);
 }
 
+export async function lookupProductByEan(
+  db: Db,
+  rawEan: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<EanLookupResult> {
+  const ean = normalizeEan(rawEan);
+  if (!ean) {
+    return {
+      found: false,
+      source: 'not_found',
+      ean: '',
+      titulo: null,
+      imageUrl: null,
+      thumbUrl: null,
+      needsPhoto: true,
+    };
+  }
+
+  const photosCol = db.collection<ShoppingPhotoDoc>('shopping_photos');
+  const fromMemory = await photosCol.findOne({ $or: [{ ean }, { eans: ean }] });
+  if (fromMemory && isValidProductImageUrl(fromMemory.imageUrl)) {
+    return {
+      found: true,
+      source: 'memory',
+      ean,
+      titulo: fromMemory.title,
+      imageUrl: fromMemory.imageUrl,
+      thumbUrl: toCloudinaryThumbUrl(fromMemory.imageUrl, 150),
+      needsPhoto: false,
+    };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(ean)}.json?fields=product_name,product_name_pt,brands,quantity,image_front_small_url,image_front_url,image_url`;
+    const response = await fetchImpl(url, {
+      headers: { 'User-Agent': 'DeepFocusApp/1.0 (shopping-ean-lookup)' },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (response.ok) {
+      const data = (await response.json()) as {
+        status?: number;
+        product?: {
+          product_name_pt?: string;
+          product_name?: string;
+          brands?: string;
+          quantity?: string;
+          image_front_small_url?: string;
+          image_front_url?: string;
+          image_url?: string;
+        };
+      };
+
+      const p = data.product;
+      if (data.status === 1 && p) {
+        const baseName = String(p.product_name_pt || p.product_name || '').trim();
+        const brand = String(p.brands || '').split(',')[0].trim();
+        const qty = String(p.quantity || '').trim();
+        const parts = [baseName];
+        if (brand && !baseName.toLowerCase().includes(brand.toLowerCase())) parts.push(brand);
+        if (qty && !baseName.toLowerCase().includes(qty.toLowerCase())) parts.push(qty);
+        const titulo = parts.filter(Boolean).join(' ').trim().slice(0, 180) || null;
+
+        const rawImg = p.image_front_small_url || p.image_front_url || p.image_url || '';
+        const hasRealPhoto =
+          isValidProductImageUrl(rawImg) &&
+          !/invalid|placeholder|no[-_]?image|\/icons\//i.test(rawImg);
+
+        if (hasRealPhoto && titulo) {
+          return {
+            found: true,
+            source: 'openfoodfacts',
+            ean,
+            titulo,
+            imageUrl: rawImg,
+            thumbUrl: rawImg,
+            needsPhoto: false,
+          };
+        }
+
+        // Open Food Facts achou o nome, mas SEM foto -> verifica se já temos foto compatível na nossa memória!
+        if (titulo) {
+          const memoryByName = await matchShoppingPhoto(db, titulo);
+          if (memoryByName) {
+            return {
+              found: true,
+              source: 'memory',
+              ean,
+              titulo,
+              imageUrl: memoryByName.photo.imageUrl,
+              thumbUrl: memoryByName.thumbUrl,
+              needsPhoto: false,
+            };
+          }
+          return {
+            found: true,
+            source: 'openfoodfacts',
+            ean,
+            titulo,
+            imageUrl: null,
+            thumbUrl: null,
+            needsPhoto: true,
+          };
+        }
+      }
+    }
+  } catch {
+    // fallback silencioso se Open Food Facts estiver fora/lento
+  }
+
+  return {
+    found: false,
+    source: 'not_found',
+    ean,
+    titulo: null,
+    imageUrl: null,
+    thumbUrl: null,
+    needsPhoto: true,
+  };
+}
+
 export async function upsertShoppingPhoto(
   db: Db,
-  params: { titulo: string; imageUrl: string; iconKey?: string | null }
+  params: { titulo: string; imageUrl: string; iconKey?: string | null; ean?: string | null }
 ): Promise<{ photo: ShoppingPhotoDoc; thumbUrl: string; propagatedCount: number }> {
   const titulo = params.titulo.trim();
   const profile = extractPhotoMatchProfile(titulo);
   if (!profile.canonicalKey) {
     throw new Error('titulo_invalido');
   }
-  if (!isValidCloudinaryImageUrl(params.imageUrl)) {
+  if (!isValidProductImageUrl(params.imageUrl)) {
     throw new Error('image_url_invalida');
   }
 
+  const cleanEan = normalizeEan(params.ean);
   const now = new Date();
   const photosCol = db.collection<ShoppingPhotoDoc>('shopping_photos');
-  await photosCol.updateOne(
-    { canonicalKey: profile.canonicalKey },
-    {
-      $set: {
-        canonicalKey: profile.canonicalKey,
-        title: titulo,
-        tokens: profile.tokens,
-        imageUrl: params.imageUrl.trim(),
-        iconKey: params.iconKey ? String(params.iconKey).trim() : null,
-        updatedAt: now,
-      },
-      $setOnInsert: {
-        createdAt: now,
-      },
+  const updateDoc: Record<string, unknown> = {
+    $set: {
+      canonicalKey: profile.canonicalKey,
+      title: titulo,
+      tokens: profile.tokens,
+      imageUrl: params.imageUrl.trim(),
+      iconKey: params.iconKey ? String(params.iconKey).trim() : null,
+      ...(cleanEan ? { ean: cleanEan } : {}),
+      updatedAt: now,
     },
-    { upsert: true }
-  );
+    $setOnInsert: {
+      createdAt: now,
+    },
+  };
+  if (cleanEan) {
+    updateDoc.$addToSet = { eans: cleanEan };
+  }
+
+  await photosCol.updateOne({ canonicalKey: profile.canonicalKey }, updateDoc, { upsert: true });
 
   const saved = (await photosCol.findOne({ canonicalKey: profile.canonicalKey }))!;
   const allPhotos = await listShoppingPhotos(db);
@@ -298,4 +463,64 @@ export async function upsertShoppingPhoto(
     thumbUrl: toCloudinaryThumbUrl(saved.imageUrl, 150),
     propagatedCount: bulkOps.length,
   };
+}
+
+// ---- Fallback inteligente com IA leve + cache permanente no MongoDB ----
+
+const AI_ICON_MAP: Record<string, string> = {
+  bebida: '🥤',
+  leite: '🥛',
+  laticinio: '🧀',
+  carne: '🥩',
+  frango: '🍗',
+  peixe: '🐟',
+  hortifruti: '🥬',
+  fruta: '🍎',
+  padaria: '🍞',
+  grao: '🌾',
+  massa: '🍝',
+  tempero: '🧂',
+  doce: '🍫',
+  lanche: '🍪',
+  limpeza: '🧴',
+  lavanderia: '🧺',
+  banheiro: '🧻',
+  higiene: '🧼',
+  cozinha: '🍽️',
+  pet: '🐾',
+  outro: '📦',
+};
+
+const AI_ICON_KEYS = Object.keys(AI_ICON_MAP);
+
+export async function resolveSmartItemEmoji(db: Db, itemName: string): Promise<string> {
+  const local = getItemEmoji(itemName);
+  if (local !== '📦') return local;
+
+  const profile = extractPhotoMatchProfile(itemName);
+  if (!profile.canonicalKey) return '📦';
+
+  const cacheCol = db.collection<{ canonicalKey: string; iconKey: string; emoji: string; updatedAt: Date }>(
+    'shopping_icon_cache'
+  );
+  const cached = await cacheCol.findOne({ canonicalKey: profile.canonicalKey });
+  if (cached?.emoji) return cached.emoji;
+
+  try {
+    const raw = await callAI(
+      'Classifique o item de supermercado em UMA única chave exata da lista permitida. Responda somente JSON válido no formato {"key":"..."}.',
+      `Item: "${itemName}"\nChaves permitidas: [${AI_ICON_KEYS.join(', ')}]`,
+      { maxTokens: 32, temperature: 0 }
+    );
+    const key = String((raw as { key?: unknown })?.key || '').trim().toLowerCase();
+    const emoji = AI_ICON_MAP[key] || '📦';
+    await cacheCol.updateOne(
+      { canonicalKey: profile.canonicalKey },
+      { $set: { canonicalKey: profile.canonicalKey, iconKey: key || 'outro', emoji, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    return emoji;
+  } catch {
+    return '📦';
+  }
 }

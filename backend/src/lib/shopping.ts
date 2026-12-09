@@ -3,7 +3,7 @@ import { callAI } from './ai';
 import { getItemEmoji } from './icons';
 import { getDb } from './mongo';
 import { notifyAndroid } from './realtime';
-import { matchShoppingPhoto } from './shoppingPhotos';
+import { matchShoppingPhoto, resolveSmartItemEmoji } from './shoppingPhotos';
 
 export type ShoppingStatus = 'dispensa' | 'carrinho';
 export type ShoppingAdjustContext = 'dispensa' | 'carrinho';
@@ -207,9 +207,10 @@ export async function addShoppingItem(
     if (updated) return updated;
   }
 
+  const smartEmoji = await resolveSmartItemEmoji(db, item);
   const document: ShoppingItem = {
     item,
-    emoji: getItemEmoji(item),
+    emoji: smartEmoji,
     ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
     quantidade: cleanQty,
     status,

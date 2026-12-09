@@ -136,11 +136,97 @@
   cursor: progress;
 }
 
+.shopping-photo-btn.needs-photo {
+  border-color: #f59e0b;
+  color: #fbbf24;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, .28);
+}
+
 .shopping-photo-btn-thumb {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.shopping-barcode-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, .72);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.shopping-barcode-modal {
+  width: min(100%, 420px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shopping-barcode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shopping-barcode-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.shopping-barcode-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+
+.shopping-barcode-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shopping-barcode-guide {
+  position: absolute;
+  inset: 22% 10%;
+  border: 2px solid rgba(134, 215, 192, .85);
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}
+
+.shopping-barcode-hint {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--mute);
+  line-height: 1.4;
+}
+
+.shopping-barcode-manual {
+  display: flex;
+  gap: 8px;
+}
+
+.shopping-barcode-manual input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  color: var(--paper);
 }
 
 .shopping-qty-combobox {

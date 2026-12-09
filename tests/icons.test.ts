@@ -88,3 +88,67 @@ test('matches product photo references across packaging/brand variations and bui
   assert.equal(extractCloudinaryCloudName('meu_cloud'), 'meu_cloud');
 });
 
+test('never cross-matches any of the 20 distinct supermarket pairs in photo matching', () => {
+  const pairs: Array<[string, string]> = [
+    ['Leite integral', 'Creme de leite'],
+    ['Papel higiênico', 'Papel alumínio'],
+    ['Água mineral', 'Água sanitária'],
+    ['Sabão em pó', 'Sabão de coco'],
+    ['Óleo de soja', 'Óleo corporal'],
+    ['Creme dental', 'Creme de avelã'],
+    ['Molho de tomate', 'Molho shoyu'],
+    ['Suco em pó', 'Suco de uva integral'],
+    ['Sal refinado', 'Sal grosso'],
+    ['Açúcar refinado', 'Açúcar mascavo'],
+    ['Café em pó', 'Filtro de café'],
+    ['Escova de dentes', 'Escova sanitária'],
+    ['Saco de lixo', 'Saco para freezer'],
+    ['Pano de prato', 'Pano de chão'],
+    ['Esponja de louça', 'Esponja de banho'],
+    ['Farinha de trigo', 'Farinha de rosca'],
+    ['Batata inglesa', 'Batata palha'],
+    ['Milho verde', 'Milho de pipoca'],
+    ['Vinagre de maçã', 'Vinagre de álcool'],
+    ['Cera líquida', 'Cera depilatória'],
+  ];
+
+  for (const [item1, item2] of pairs) {
+    const photo1: ShoppingPhotoDoc = {
+      canonicalKey: '',
+      title: item1,
+      tokens: [],
+      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/item1.webp',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const photo2: ShoppingPhotoDoc = {
+      canonicalKey: '',
+      title: item2,
+      tokens: [],
+      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/item2.webp',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    assert.equal(
+      findBestPhotoMatch(item2, [photo1]),
+      null,
+      `Expected "${item2}" NOT to match photo of "${item1}"`
+    );
+    assert.equal(
+      findBestPhotoMatch(item1, [photo2]),
+      null,
+      `Expected "${item1}" NOT to match photo of "${item2}"`
+    );
+    assert.ok(
+      findBestPhotoMatch(item1, [photo1, photo2])?.photo.title === item1,
+      `Expected "${item1}" to match its own photo`
+    );
+    assert.ok(
+      findBestPhotoMatch(item2, [photo1, photo2])?.photo.title === item2,
+      `Expected "${item2}" to match its own photo`
+    );
+  }
+});
+
+
