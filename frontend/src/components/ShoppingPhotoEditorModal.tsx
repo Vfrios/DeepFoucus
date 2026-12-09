@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import {
   toCloudinaryThumbUrl,
@@ -32,13 +32,15 @@ export function ShoppingPhotoEditorModal({
   const [items, setItems] = useState<PhotoCatalogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [savingKey, setSavingKey] = useState<string | null>(null);
-  const targetEntryRef = useRef<PhotoCatalogEntry | null>(null);
+  const [newTitle, setNewTitle] = useState('');
+  const targetTitleRef = useRef<{ canonicalKey: string | null; titulo: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
     setLoading(true);
+    setNewTitle('');
     api<{ items: PhotoCatalogEntry[] }>('/shopping/photos')
       .then((res) => {
         if (active) setItems(Array.isArray(res.items) ? res.items : []);
@@ -56,56 +58,90 @@ export function ShoppingPhotoEditorModal({
 
   if (!open) return null;
 
-  const handlePickPhoto = (entry: PhotoCatalogEntry) => {
-    if (savingKey !== null) return;
+  const ensureCloudinaryReady = () => {
     if (!photoConfig.enabled || !photoConfig.cloudName) {
-      onNotify('Configure CLOUDINARY_CLOUD_NAME no servidor para atualizar fotos.', 'error');
-      return;
+      onNotify('Configure CLOUDINARY_CLOUD_NAME no servidor para salvar fotos.', 'error');
+      return false;
     }
-    targetEntryRef.current = entry;
+    return true;
+  };
+
+  const handlePickPhoto = (entry: PhotoCatalogEntry) => {
+    if (savingKey !== null || !ensureCloudinaryReady()) return;
+    targetTitleRef.current = { canonicalKey: entry.canonicalKey, titulo: entry.titulo };
+    fileInputRef.current?.click();
+  };
+
+  const handleAddNewSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const clean = newTitle.trim();
+    if (!clean || savingKey !== null || !ensureCloudinaryReady()) return;
+    targetTitleRef.current = { canonicalKey: null, titulo: clean };
     fileInputRef.current?.click();
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    const target = targetEntryRef.current;
-    targetEntryRef.current = null;
+    const target = targetTitleRef.current;
+    targetTitleRef.current = null;
     if (!file || !target) return;
 
-    setSavingKey(target.canonicalKey);
+    const activeKey = target.canonicalKey ?? '__new__';
+    setSavingKey(activeKey);
     try {
       const secureUrl = await uploadPhotoToCloudinary(
         file,
         photoConfig.cloudName,
         photoConfig.uploadPreset
       );
-      const saved = await api<{ photo: { imageUrl: string; thumbUrl: string } }>(
-        '/shopping/photos',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            titulo: target.titulo,
-            imageUrl: secureUrl,
-            forcePropagate: true,
-          }),
-        }
-      );
+      const saved = await api<{
+        photo: { canonicalKey: string; titulo: string; imageUrl: string; thumbUrl: string };
+      }>('/shopping/photos', {
+        method: 'POST',
+        body: JSON.stringify({
+          titulo: target.titulo,
+          imageUrl: secureUrl,
+          forcePropagate: true,
+        }),
+      });
 
       const nextUrl = saved.photo.imageUrl;
       const nextThumb = saved.photo.thumbUrl || toCloudinaryThumbUrl(nextUrl, 150);
-      setItems((prev) =>
-        prev.map((entry) =>
-          entry.canonicalKey === target.canonicalKey
-            ? { ...entry, imageUrl: nextUrl, thumbUrl: nextThumb }
-            : entry
-        )
-      );
+      const nextKey = saved.photo.canonicalKey;
+      const nextTitle = saved.photo.titulo;
+
+      setItems((prev) => {
+        const exists = prev.some(
+          (e) => e.canonicalKey === nextKey || (target.canonicalKey && e.canonicalKey === target.canonicalKey)
+        );
+        const updated = exists
+          ? prev.map((entry) =>
+              entry.canonicalKey === nextKey || (target.canonicalKey && entry.canonicalKey === target.canonicalKey)
+                ? { ...entry, canonicalKey: nextKey, titulo: nextTitle, imageUrl: nextUrl, thumbUrl: nextThumb }
+                : entry
+            )
+          : [
+              ...prev,
+              {
+                canonicalKey: nextKey,
+                titulo: nextTitle,
+                imageUrl: nextUrl,
+                thumbUrl: nextThumb,
+                emoji: '📦',
+              },
+            ];
+        return updated.sort((a, b) => a.titulo.localeCompare(b.titulo, 'pt-BR'));
+      });
+
+      if (target.canonicalKey === null) {
+        setNewTitle('');
+      }
       onPhotoUpdated();
-      onNotify(`Foto atualizada: ${target.titulo}`);
+      onNotify(target.canonicalKey === null ? `Foto cadastrada: ${nextTitle}` : `Foto atualizada: ${nextTitle}`);
     } catch (cause) {
       onNotify(
-        cause instanceof Error ? cause.message : 'Não foi possível atualizar a foto.',
+        cause instanceof Error ? cause.message : 'Não foi possível salvar a foto.',
         'error'
       );
     } finally {
@@ -128,6 +164,24 @@ export function ShoppingPhotoEditorModal({
             ✕
           </button>
         </div>
+
+        <form className="shopping-barcode-manual" onSubmit={handleAddNewSubmit}>
+          <input
+            type="text"
+            placeholder="Novo item (ex.: Creme de Leite)..."
+            value={newTitle}
+            maxLength={120}
+            onChange={(e) => setNewTitle(e.target.value)}
+            disabled={savingKey !== null}
+          />
+          <button
+            type="submit"
+            className="btn"
+            disabled={savingKey !== null || !newTitle.trim()}
+          >
+            {savingKey === '__new__' ? 'Salvando...' : '+ Foto'}
+          </button>
+        </form>
 
         <input
           ref={fileInputRef}

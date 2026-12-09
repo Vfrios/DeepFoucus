@@ -345,8 +345,32 @@ export async function lookupProductByEan(
           isValidProductImageUrl(rawImg) &&
           !/invalid|placeholder|no[-_]?image|\/icons\//i.test(rawImg);
 
+        // Se já existe uma foto genérica compatível na memória (ex.: "Leite" para "Leite Itambé 1L"),
+        // prioriza a foto já validada e apenas vincula este barcode à lista `eans` (sem duplicar registro)
+        if (titulo) {
+          const memoryByName = await matchShoppingPhoto(db, titulo);
+          if (memoryByName) {
+            await photosCol.updateOne(
+              { canonicalKey: memoryByName.photo.canonicalKey },
+              {
+                $set: { ean, updatedAt: new Date() },
+                $addToSet: { eans: ean },
+              }
+            );
+            return {
+              found: true,
+              source: 'memory',
+              ean,
+              titulo: memoryByName.photo.title,
+              imageUrl: memoryByName.photo.imageUrl,
+              thumbUrl: memoryByName.thumbUrl,
+              needsPhoto: false,
+            };
+          }
+        }
+
         if (hasRealPhoto && titulo) {
-          // Já salva automaticamente [foto, nome, barcode] no MongoDB para a próxima leitura cair direto na 1ª busca
+          // Produto inédito COM foto no Open Food Facts -> salva [foto, nome, barcode] no MongoDB
           try {
             const persisted = await upsertShoppingPhoto(db, {
               titulo,
@@ -375,28 +399,7 @@ export async function lookupProductByEan(
           }
         }
 
-        // Open Food Facts achou o nome, mas SEM foto -> verifica se já temos foto compatível na nossa memória
-        // e já vincula este barcode para a próxima leitura ser instantânea pela 1ª busca
         if (titulo) {
-          const memoryByName = await matchShoppingPhoto(db, titulo);
-          if (memoryByName) {
-            await photosCol.updateOne(
-              { canonicalKey: memoryByName.photo.canonicalKey },
-              {
-                $set: { ean, updatedAt: new Date() },
-                $addToSet: { eans: ean },
-              }
-            );
-            return {
-              found: true,
-              source: 'memory',
-              ean,
-              titulo,
-              imageUrl: memoryByName.photo.imageUrl,
-              thumbUrl: memoryByName.thumbUrl,
-              needsPhoto: false,
-            };
-          }
           return {
             found: true,
             source: 'openfoodfacts',
