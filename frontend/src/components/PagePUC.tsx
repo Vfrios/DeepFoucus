@@ -88,6 +88,7 @@ interface PucCourse {
   filesCount: number;
   assignmentsCount: number;
   announcementsCount: number;
+  earnedPoints?: number;
   pagesCount: number;
   lastSyncedAt: string | null;
 }
@@ -2229,9 +2230,18 @@ export default function PagePUC() {
                               }}
                             >
                               <strong className="puc-course-name">{course.name}</strong>
-                              <span className="puc-course-counts">
+                              <span className="puc-course-counts puc-course-counts-desktop">
                                 {course.filesCount} arq · {course.assignmentsCount} trab
                                 {allAliases.length > 0 ? ` · ${allAliases.join(', ')}` : ''}
+                              </span>
+                              <span className="puc-course-counts puc-course-counts-mobile">
+                                {(() => {
+                                  const earned = Number(course.earnedPoints ?? 0);
+                                  const missing = Math.max(0, PUC_PASSING_GRADE - earned);
+                                  const fmt = (n: number) =>
+                                    Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, '');
+                                  return `${fmt(earned)} pts - (${fmt(missing)}/${PUC_PASSING_GRADE})`;
+                                })()}
                               </span>
                             </button>
                             <div className="puc-course-actions">

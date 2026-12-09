@@ -462,6 +462,20 @@
   color: var(--mute);
 }
 
+.puc-course-counts-mobile {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .puc-course-counts-desktop {
+    display: none;
+  }
+
+  .puc-course-counts-mobile {
+    display: inline;
+  }
+}
+
 .puc-hide-btn {
   background: transparent;
   border: 1px solid var(--line);

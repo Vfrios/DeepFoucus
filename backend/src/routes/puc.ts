@@ -430,6 +430,31 @@ r.get('/courses', async (_req, res, next) => {
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
 
+    const courseIds = courses.map((c) => Number(c.canvas_id)).filter((id) => Number.isFinite(id));
+    const earnedByCourse = new Map<number, number>();
+    if (courseIds.length > 0) {
+      const scoreAgg = await db
+        .collection('canvas_assignments')
+        .aggregate<{ _id: number; earned: number }>([
+          {
+            $match: {
+              course_canvas_id: { $in: courseIds },
+              score: { $type: 'number' },
+            },
+          },
+          {
+            $group: {
+              _id: '$course_canvas_id',
+              earned: { $sum: '$score' },
+            },
+          },
+        ])
+        .toArray();
+      for (const row of scoreAgg) {
+        earnedByCourse.set(Number(row._id), Number(row.earned || 0));
+      }
+    }
+
     res.json(
       courses.map((c) => ({
         id: Number(c.canvas_id),
@@ -449,6 +474,7 @@ r.get('/courses', async (_req, res, next) => {
         assignmentsCount: Number(c.assignments_count || 0),
         announcementsCount: Number(c.announcements_count || 0),
         pagesCount: Number(c.pages_count || 0),
+        earnedPoints: Number((earnedByCourse.get(Number(c.canvas_id)) ?? 0).toFixed(2)),
         lastSyncedAt: c.last_synced_at ?? null,
       }))
     );
