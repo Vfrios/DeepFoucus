@@ -13,6 +13,7 @@ import {
   type MatchedShoppingPhoto,
 } from '../lib/cloudinaryPhoto';
 import { ShoppingBarcodeModal } from './ShoppingBarcodeModal';
+import { ShoppingPhotoEditorModal } from './ShoppingPhotoEditorModal';
 import { groupPantryItems } from '../lib/pantryCategories';
 
 type ShoppingTab = 'carrinho' | 'dispensa' | 'receitas';
@@ -235,6 +236,7 @@ export default function PageShopping() {
   });
   const [uploadingPhotoStatus, setUploadingPhotoStatus] = useState<ShoppingStatus | null>(null);
   const [barcodeModalStatus, setBarcodeModalStatus] = useState<ShoppingStatus | null>(null);
+  const [photoEditorOpen, setPhotoEditorOpen] = useState(false);
   const [lookingUpEan, setLookingUpEan] = useState(false);
   const [draftEans, setDraftEans] = useState<Record<ShoppingStatus, string | null>>({
     carrinho: null,
@@ -1253,6 +1255,22 @@ export default function PageShopping() {
       />
       <div className="shopping-heading">
         <div><span className="shopping-kicker">ERP doméstico</span><h2 className="page-title">Compras & Dispensa</h2></div>
+        {role === 'owner' && (
+          <button
+            type="button"
+            className="shopping-edit-photos-btn"
+            aria-label="Editar fotos dos itens"
+            title="Editar fotos dos itens"
+            onClick={() => setPhotoEditorOpen(true)}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="16" height="14" rx="2" />
+              <circle cx="8.5" cy="9.5" r="1.5" />
+              <path d="M19 14l-3.5-3.5a1.5 1.5 0 0 0-2.1 0L7 17" />
+              <path d="M15.5 20.5l4.8-4.8a1.4 1.4 0 0 1 2 2l-4.8 4.8-2.6.6.6-2.6z" />
+            </svg>
+          </button>
+        )}
       </div>
       <nav className="shopping-tabs" aria-label="Seções de compras">
         {(['carrinho', 'dispensa', 'receitas'] as ShoppingTab[]).map((name) => (
@@ -1341,6 +1359,16 @@ export default function PageShopping() {
         onClose={() => setBarcodeModalStatus(null)}
         onDetected={(ean) => void handleBarcodeDetected(ean)}
       />
+
+      {role === 'owner' && (
+        <ShoppingPhotoEditorModal
+          open={photoEditorOpen}
+          photoConfig={photoConfig}
+          onClose={() => setPhotoEditorOpen(false)}
+          onPhotoUpdated={() => void load()}
+          onNotify={showToast}
+        />
+      )}
 
       {receiptOpen && (
         <div className="shopping-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="shopping-receipt-title">

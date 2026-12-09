@@ -400,7 +400,7 @@ export async function lookupProductByEan(
 
 export async function upsertShoppingPhoto(
   db: Db,
-  params: { titulo: string; imageUrl: string; iconKey?: string | null; ean?: string | null }
+  params: { titulo: string; imageUrl: string; iconKey?: string | null; ean?: string | null; forcePropagate?: boolean }
 ): Promise<{ photo: ShoppingPhotoDoc; thumbUrl: string; propagatedCount: number }> {
   const titulo = params.titulo.trim();
   const profile = extractPhotoMatchProfile(titulo);
@@ -414,6 +414,9 @@ export async function upsertShoppingPhoto(
   const cleanEan = normalizeEan(params.ean);
   const now = new Date();
   const photosCol = db.collection<ShoppingPhotoDoc>('shopping_photos');
+  const previousDoc = await photosCol.findOne({ canonicalKey: profile.canonicalKey });
+  const previousImageUrl = previousDoc?.imageUrl || null;
+
   const updateDoc: Record<string, unknown> = {
     $set: {
       canonicalKey: profile.canonicalKey,
@@ -437,16 +440,22 @@ export async function upsertShoppingPhoto(
   const saved = (await photosCol.findOne({ canonicalKey: profile.canonicalKey }))!;
   const allPhotos = await listShoppingPhotos(db);
 
-  // Propaga a foto para itens existentes na lista/dispensa que casam com essa referência e não têm foto ainda
+  // Propaga a foto para itens na lista/dispensa:
+  // - modo normal: apenas itens sem foto
+  // - forcePropagate (edição pelo owner): também substitui a foto antiga em todos os itens correspondentes
   const shoppingCol = db.collection<ShoppingItem>('shopping');
-  const itemsWithoutPhoto = await shoppingCol
-    .find({ $or: [{ imageUrl: { $exists: false } }, { imageUrl: null }, { imageUrl: '' }] })
-    .toArray();
+  const candidateItems = params.forcePropagate
+    ? await shoppingCol.find().toArray()
+    : await shoppingCol
+        .find({ $or: [{ imageUrl: { $exists: false } }, { imageUrl: null }, { imageUrl: '' }] })
+        .toArray();
 
   const bulkOps = [];
-  for (const item of itemsWithoutPhoto) {
+  for (const item of candidateItems) {
+    const hadPreviousPhoto = Boolean(previousImageUrl && item.imageUrl === previousImageUrl);
     const matched = findBestPhotoMatch(item.item, allPhotos);
-    if (matched && matched.photo.canonicalKey === saved.canonicalKey) {
+    const matchesThisPhoto = Boolean(matched && matched.photo.canonicalKey === saved.canonicalKey);
+    if ((hadPreviousPhoto || matchesThisPhoto) && item.imageUrl !== saved.imageUrl) {
       bulkOps.push({
         updateOne: {
           filter: { _id: item._id },

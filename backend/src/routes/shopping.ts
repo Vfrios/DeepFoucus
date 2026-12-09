@@ -114,12 +114,66 @@ r.get('/photos/ean/:code', async (req, res, next) => {
   }
 });
 
+r.get('/photos', requireRole(['owner']), async (_req, res, next) => {
+  try {
+    const db = await getDb();
+    const [photos, items] = await Promise.all([
+      listShoppingPhotos(db),
+      db.collection<ShoppingItem>('shopping').find().sort({ item: 1 }).toArray(),
+    ]);
+
+    const entriesByKey = new Map<
+      string,
+      {
+        canonicalKey: string;
+        titulo: string;
+        imageUrl: string | null;
+        thumbUrl: string | null;
+        emoji: string;
+      }
+    >();
+
+    for (const p of photos) {
+      entriesByKey.set(p.canonicalKey, {
+        canonicalKey: p.canonicalKey,
+        titulo: p.title,
+        imageUrl: p.imageUrl,
+        thumbUrl: toCloudinaryThumbUrl(p.imageUrl, 150),
+        emoji: getItemEmoji(p.title),
+      });
+    }
+
+    for (const item of items) {
+      const matched = findBestPhotoMatch(item.item, photos);
+      if (matched) continue;
+      const key = ingredientKey(item.item);
+      if (!key || entriesByKey.has(key)) continue;
+      entriesByKey.set(key, {
+        canonicalKey: key,
+        titulo: item.item,
+        imageUrl: item.imageUrl ?? null,
+        thumbUrl: item.imageUrl ? toCloudinaryThumbUrl(item.imageUrl, 150) : null,
+        emoji: item.emoji || getItemEmoji(item.item),
+      });
+    }
+
+    const list = Array.from(entriesByKey.values()).sort((a, b) =>
+      a.titulo.localeCompare(b.titulo, 'pt-BR')
+    );
+    res.json({ items: list });
+  } catch (err) {
+    next(err);
+  }
+});
+
 r.post('/photos', async (req, res, next) => {
   try {
     const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const iconKey = typeof req.body?.iconKey === 'string' ? req.body.iconKey.trim() : null;
     const ean = typeof req.body?.ean === 'string' ? req.body.ean.trim() : null;
+    const isOwner = (req as unknown as { user?: { role?: string } }).user?.role === 'owner';
+    const forcePropagate = Boolean(req.body?.forcePropagate) && isOwner;
 
     if (!titulo || titulo.length > 200) {
       res.status(400).json({ error: 'titulo_invalido' });
@@ -131,8 +185,8 @@ r.post('/photos', async (req, res, next) => {
     }
 
     const db = await getDb();
-    const saved = await upsertShoppingPhoto(db, { titulo, imageUrl, iconKey, ean });
-    if (saved.propagatedCount > 0) {
+    const saved = await upsertShoppingPhoto(db, { titulo, imageUrl, iconKey, ean, forcePropagate });
+    if (saved.propagatedCount > 0 || forcePropagate) {
       notifyAndroid('RELOAD_SHOPPING');
     }
     res.status(201).json({
