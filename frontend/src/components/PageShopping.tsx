@@ -13,6 +13,7 @@ import {
   type MatchedShoppingPhoto,
 } from '../lib/cloudinaryPhoto';
 import { ShoppingBarcodeModal } from './ShoppingBarcodeModal';
+import { groupPantryItems } from '../lib/pantryCategories';
 
 type ShoppingTab = 'carrinho' | 'dispensa' | 'receitas';
 type ShoppingStatus = Exclude<ShoppingTab, 'receitas'>;
@@ -1018,66 +1019,88 @@ export default function PageShopping() {
     await adjustQuantity(item, delta, 'dispensa');
   };
 
-  const renderPantryList = (items: ShoppingItem[], emptyMessage: string) => items.length ? (
-    <ul className="task-list shopping-list">
-      {items.map((item) => {
-        const emCasa = getEmCasa(item);
-        const displayEmCasa = pantryInlineQuantities[item._id] !== undefined
-          ? pantryInlineQuantities[item._id]
-          : String(emCasa);
-        return (
-          <li key={item._id} className={`shopping-item${emCasa === 0 ? ' is-empty-stock' : ''}`} data-shopping-item-id={item._id}>
-            {renderItemVisual(item)}
-            <span className="task-text pantry-task-text">
-              <span className="shopping-item-name">{item.item}</span>
-              <div className="pantry-qty-controller" role="group" aria-label={`Quantidade em casa de ${item.item}`}>
-                <button
-                  type="button"
-                  className="pantry-qty-btn"
-                  disabled={emCasa <= 0}
-                  onClick={() => void adjustQuantity(item, -1, 'dispensa')}
-                  aria-label={`Diminuir quantidade de ${item.item}`}
-                  title="Registrar consumo (-1)"
-                >
-                  -
-                </button>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  className="pantry-qty-value"
-                  aria-label={`Quantidade em casa de ${item.item}`}
-                  value={displayEmCasa}
-                  maxLength={6}
-                  onFocus={(event) => event.currentTarget.select()}
-                  onChange={(event) => {
-                    const onlyDigits = event.target.value.replace(/[^\d]/g, '');
-                    setPantryInlineQuantities((prev) => ({ ...prev, [item._id]: onlyDigits }));
-                  }}
-                  onBlur={() => void savePantryInlineQuantity(item)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      event.currentTarget.blur();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="pantry-qty-btn"
-                  onClick={() => void adjustQuantity(item, 1, 'dispensa')}
-                  aria-label={`Aumentar quantidade de ${item.item}`}
-                  title="Adicionar ao estoque (+1)"
-                >
-                  +
-                </button>
-              </div>
-            </span>
-            <button className="icon-btn" type="button" onClick={() => void deleteItem(item, 'dispensa')} aria-label={`Excluir ${item.item}`} title="Excluir item"><TrashIcon /></button>
-          </li>
-        );
-      })}
-    </ul>
-  ) : <div className="shopping-empty"><ItemIcon /><p>{emptyMessage}</p></div>;
+  const renderPantryList = (items: ShoppingItem[], emptyMessage: string) => {
+    if (!items.length) {
+      return <div className="shopping-empty"><ItemIcon /><p>{emptyMessage}</p></div>;
+    }
+
+    const groups = groupPantryItems(items, (entry) => entry.item, (entry) => getEmCasa(entry));
+
+    return (
+      <div className="pantry-sectors">
+        {groups.map((group) => (
+          <details
+            key={group.key}
+            className={`pantry-sector-group${group.key === 'acabando' ? ' is-low-stock' : ''}`}
+            open
+          >
+            <summary className="pantry-sector-summary">
+              <span className="pantry-sector-label">{group.label}</span>
+              <span className="pantry-sector-count">{group.items.length}</span>
+            </summary>
+            <ul className="task-list shopping-list">
+              {group.items.map((item) => {
+                const emCasa = getEmCasa(item);
+                const displayEmCasa = pantryInlineQuantities[item._id] !== undefined
+                  ? pantryInlineQuantities[item._id]
+                  : String(emCasa);
+                return (
+                  <li key={item._id} className={`shopping-item${emCasa === 0 ? ' is-empty-stock' : ''}`} data-shopping-item-id={item._id}>
+                    {renderItemVisual(item)}
+                    <span className="task-text pantry-task-text">
+                      <span className="shopping-item-name">{item.item}</span>
+                      <div className="pantry-qty-controller" role="group" aria-label={`Quantidade em casa de ${item.item}`}>
+                        <button
+                          type="button"
+                          className="pantry-qty-btn"
+                          disabled={emCasa <= 0}
+                          onClick={() => void adjustQuantity(item, -1, 'dispensa')}
+                          aria-label={`Diminuir quantidade de ${item.item}`}
+                          title="Registrar consumo (-1)"
+                        >
+                          -
+                        </button>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          className="pantry-qty-value"
+                          aria-label={`Quantidade em casa de ${item.item}`}
+                          value={displayEmCasa}
+                          maxLength={6}
+                          onFocus={(event) => event.currentTarget.select()}
+                          onChange={(event) => {
+                            const onlyDigits = event.target.value.replace(/[^\d]/g, '');
+                            setPantryInlineQuantities((prev) => ({ ...prev, [item._id]: onlyDigits }));
+                          }}
+                          onBlur={() => void savePantryInlineQuantity(item)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="pantry-qty-btn"
+                          onClick={() => void adjustQuantity(item, 1, 'dispensa')}
+                          aria-label={`Aumentar quantidade de ${item.item}`}
+                          title="Adicionar ao estoque (+1)"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </span>
+                    <button className="icon-btn" type="button" onClick={() => void deleteItem(item, 'dispensa')} aria-label={`Excluir ${item.item}`} title="Excluir item"><TrashIcon /></button>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        ))}
+      </div>
+    );
+  };
 
   const renderAddForm = (status: ShoppingStatus) => {
     const destination = status === 'carrinho' ? 'carrinho' : 'dispensa';

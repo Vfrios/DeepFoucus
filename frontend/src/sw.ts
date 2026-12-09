@@ -2,7 +2,7 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v4-shopping-responsive';
+const CACHE = 'wall-v5-pantry-sectors';
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(

@@ -986,3 +986,46 @@
   }
 }
 
+
+.pantry-sectors {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pantry-sector-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pantry-sector-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+  border-bottom: 1px solid var(--line);
+}
+
+.pantry-sector-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pantry-sector-group.is-low-stock .pantry-sector-summary {
+  color: #fbbf24;
+  border-bottom-color: rgba(245, 158, 11, .35);
+}
+
+.pantry-sector-count {
+  font-size: 0.74rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
