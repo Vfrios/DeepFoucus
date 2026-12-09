@@ -438,13 +438,14 @@ r.get('/courses', async (_req, res, next) => {
         .aggregate<{ _id: number; earned: number }>([
           {
             $match: {
-              course_canvas_id: { $in: courseIds },
+              course_id: { $in: courseIds },
+              source: { $ne: 'module_exercise' },
               score: { $type: 'number' },
             },
           },
           {
             $group: {
-              _id: '$course_canvas_id',
+              _id: '$course_id',
               earned: { $sum: '$score' },
             },
           },

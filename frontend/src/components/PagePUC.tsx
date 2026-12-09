@@ -2084,8 +2084,15 @@ export default function PagePUC() {
                                   </div>
                                   <strong className="puc-mobile-course-title">{course.name}</strong>
                                   <div className="puc-mobile-course-pills">
-                                    <span>{course.assignmentsCount} trab</span>
-                                    <span>{course.filesCount} arq</span>
+                                    {(() => {
+                                      const earned = Number(course.earnedPoints ?? 0);
+                                      const missing = Math.max(0, PUC_PASSING_GRADE - earned);
+                                      return (
+                                        <span>
+                                          {formatGradePoints(earned)} pts - ({formatGradePoints(missing)}/{PUC_PASSING_GRADE})
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                 </button>
                               );
