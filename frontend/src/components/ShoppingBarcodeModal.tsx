@@ -1,12 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-
-interface BarcodeDetectorLike {
-  detect(source: ImageBitmapSource): Promise<Array<{ rawValue?: string }>>;
-}
-
-interface BarcodeDetectorConstructor {
-  new (options?: { formats?: string[] }): BarcodeDetectorLike;
-}
+import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 interface ShoppingBarcodeModalProps {
   open: boolean;
@@ -25,7 +19,6 @@ export function ShoppingBarcodeModal({
   const detectedRef = useRef(false);
   const [manualEan, setManualEan] = useState('');
   const [cameraError, setCameraError] = useState('');
-  const [detectorSupported, setDetectorSupported] = useState(true);
 
   useEffect(() => {
     if (!open) return;
@@ -33,79 +26,69 @@ export function ShoppingBarcodeModal({
     setManualEan('');
     setCameraError('');
 
-    const DetectorCtor = (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector;
-    if (!DetectorCtor || !navigator.mediaDevices?.getUserMedia) {
-      setDetectorSupported(false);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Acesso à câmera indisponível neste navegador (verifique se está em HTTPS).');
       return;
     }
 
-    setDetectorSupported(true);
     let active = true;
-    let stream: MediaStream | null = null;
-    let timer: number | null = null;
-    const detector = new DetectorCtor({
-      formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'],
+    let controls: IScannerControls | null = null;
+
+    const hints = new Map();
+    hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+      BarcodeFormat.EAN_13,
+      BarcodeFormat.EAN_8,
+      BarcodeFormat.UPC_A,
+      BarcodeFormat.UPC_E,
+      BarcodeFormat.CODE_128,
+    ]);
+    hints.set(DecodeHintType.TRY_HARDER, true);
+
+    const reader = new BrowserMultiFormatReader(hints, {
+      delayBetweenScanAttempts: 180,
+      delayBetweenScanSuccess: 500,
     });
 
-    const stopStream = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-        stream = null;
-      }
-    };
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
 
-    navigator.mediaDevices
-      .getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      })
-      .then((mediaStream) => {
+    reader
+      .decodeFromConstraints(
+        {
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        },
+        videoEl,
+        (result) => {
+          if (!active || detectedRef.current || !result) return;
+          const digits = String(result.getText() || '').replace(/\D/g, '');
+          if (digits.length >= 8 && digits.length <= 14) {
+            detectedRef.current = true;
+            controls?.stop();
+            onDetected(digits);
+          }
+        }
+      )
+      .then((scannerControls) => {
         if (!active) {
-          mediaStream.getTracks().forEach((t) => t.stop());
+          scannerControls.stop();
           return;
         }
-        stream = mediaStream;
-        const video = videoRef.current;
-        if (video) {
-          video.srcObject = mediaStream;
-          void video.play().catch(() => {});
-        }
-
-        timer = window.setInterval(() => {
-          if (!active || detectedRef.current || !videoRef.current || videoRef.current.readyState < 2) {
-            return;
-          }
-          detector
-            .detect(videoRef.current)
-            .then((barcodes) => {
-              if (!active || detectedRef.current) return;
-              const code = barcodes
-                .map((b) => String(b.rawValue || '').replace(/\D/g, ''))
-                .find((val) => val.length >= 8 && val.length <= 14);
-              if (code) {
-                detectedRef.current = true;
-                stopStream();
-                onDetected(code);
-              }
-            })
-            .catch(() => {
-              // ignora frames sem código
-            });
-        }, 280);
+        controls = scannerControls;
       })
       .catch(() => {
         if (active) {
-          setCameraError('Não foi possível abrir a câmera. Digite o código de barras abaixo.');
+          setCameraError('Não foi possível abrir a câmera. Verifique a permissão ou digite o código abaixo.');
         }
       });
 
     return () => {
       active = false;
-      stopStream();
+      controls?.stop();
     };
   }, [open, onDetected]);
 
@@ -128,15 +111,13 @@ export function ShoppingBarcodeModal({
           </button>
         </div>
 
-        {detectorSupported && !cameraError ? (
+        {!cameraError ? (
           <div className="shopping-barcode-viewport">
-            <video ref={videoRef} playsInline muted className="shopping-barcode-video" />
+            <video ref={videoRef} playsInline muted autoPlay className="shopping-barcode-video" />
             <div className="shopping-barcode-guide" aria-hidden="true" />
           </div>
         ) : (
-          <p className="shopping-barcode-hint">
-            {cameraError || 'Leitura automática pela câmera indisponível neste navegador. Digite os números do código de barras abaixo.'}
-          </p>
+          <p className="shopping-barcode-hint">{cameraError}</p>
         )}
 
         <form className="shopping-barcode-manual" onSubmit={handleManualSubmit}>
