@@ -2,7 +2,7 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v2-health-layout';
+const CACHE = 'wall-v3-shopping-photos';
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(
@@ -29,9 +29,9 @@ self.addEventListener('fetch', (e: any) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   if (req.mode === 'navigate') {
-    // Rede primeiro; se offline, devolve o shell em cache
+    // Rede primeiro (sem HTTP cache); se offline, devolve o shell em cache
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((r) => {
           const copy = r.clone();
           caches.open(CACHE).then((c) => c.put('/', copy));

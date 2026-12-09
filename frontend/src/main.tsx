@@ -21,9 +21,24 @@ createRoot(document.getElementById('root')!).render(
 
 // Service Worker só em produção (em dev atrapalharia o HMR)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  let reloadedForUpdate = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadedForUpdate) return;
+    reloadedForUpdate = true;
+    window.location.reload();
+  });
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
-      .then((registration) => registration.update())
+    navigator.serviceWorker
+      .register('/sw.js', { updateViaCache: 'none' })
+      .then((registration) => {
+        void registration.update();
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            void registration.update();
+          }
+        });
+      })
       .catch(() => undefined);
   });
 }

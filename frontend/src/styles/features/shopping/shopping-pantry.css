@@ -380,9 +380,21 @@
 
 .guest-shopping-page .shopping-add {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
   margin: 12px 0 24px;
+}
+
+.guest-shopping-page .shopping-photo-btn {
+  width: 72px;
+  min-width: 72px;
+  min-height: 72px;
+  border-radius: 16px;
+}
+
+.guest-shopping-page .shopping-photo-btn svg {
+  width: 28px;
+  height: 28px;
 }
 
 .guest-shopping-page .shopping-add-button,
