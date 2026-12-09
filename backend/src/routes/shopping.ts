@@ -130,16 +130,21 @@ r.get('/photos', requireRole(['owner']), async (_req, res, next) => {
         imageUrl: string | null;
         thumbUrl: string | null;
         emoji: string;
+        eans: string[];
       }
     >();
 
     for (const p of photos) {
+      const eans = Array.from(
+        new Set([...(Array.isArray(p.eans) ? p.eans : []), ...(p.ean ? [p.ean] : [])].filter(Boolean))
+      );
       entriesByKey.set(p.canonicalKey, {
         canonicalKey: p.canonicalKey,
         titulo: p.title,
         imageUrl: p.imageUrl,
         thumbUrl: toCloudinaryThumbUrl(p.imageUrl, 150),
         emoji: getItemEmoji(p.title),
+        eans,
       });
     }
 
@@ -154,6 +159,7 @@ r.get('/photos', requireRole(['owner']), async (_req, res, next) => {
         imageUrl: item.imageUrl ?? null,
         thumbUrl: item.imageUrl ? toCloudinaryThumbUrl(item.imageUrl, 150) : null,
         emoji: item.emoji || getItemEmoji(item.item),
+        eans: [],
       });
     }
 
@@ -161,6 +167,36 @@ r.get('/photos', requireRole(['owner']), async (_req, res, next) => {
       a.titulo.localeCompare(b.titulo, 'pt-BR')
     );
     res.json({ items: list });
+  } catch (err) {
+    next(err);
+  }
+});
+
+r.patch('/photos/ean', requireRole(['owner']), async (req, res, next) => {
+  try {
+    const canonicalKey = typeof req.body?.canonicalKey === 'string' ? req.body.canonicalKey.trim() : '';
+    const rawEan = typeof req.body?.ean === 'string' ? req.body.ean.replace(/\D/g, '') : '';
+    if (!canonicalKey || rawEan.length < 8 || rawEan.length > 14) {
+      res.status(400).json({ error: 'ean_ou_chave_invalida' });
+      return;
+    }
+    const db = await getDb();
+    const updated = await db.collection('shopping_photos').findOneAndUpdate(
+      { canonicalKey },
+      {
+        $set: { ean: rawEan, updatedAt: new Date() },
+        $addToSet: { eans: rawEan },
+      },
+      { returnDocument: 'after' }
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'foto_nao_encontrada' });
+      return;
+    }
+    const eans = Array.from(
+      new Set([...(Array.isArray(updated.eans) ? updated.eans : []), ...(updated.ean ? [updated.ean] : [])].filter(Boolean))
+    );
+    res.json({ sucesso: true, canonicalKey, eans });
   } catch (err) {
     next(err);
   }

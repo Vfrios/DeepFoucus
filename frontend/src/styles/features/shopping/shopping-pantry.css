@@ -1096,3 +1096,44 @@
   flex: 1 1 auto;
   overflow-wrap: break-word;
 }
+
+.shopping-photo-editor-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shopping-photo-editor-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.shopping-photo-editor-ean {
+  font-size: 0.74rem;
+  color: var(--mute);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shopping-photo-editor-ean-btn {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  color: var(--mute);
+  cursor: pointer;
+}
+
+.shopping-photo-editor-ean-btn:hover:not(:disabled) {
+  color: var(--paper);
+  border-color: rgba(134, 215, 192, .65);
+}
