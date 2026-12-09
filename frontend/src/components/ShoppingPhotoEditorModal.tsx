@@ -47,6 +47,8 @@ export function ShoppingPhotoEditorModal({
   const swipeStartRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
   const targetTitleRef = useRef<{ canonicalKey: string | null; titulo: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
 
   useEffect(() => {
     if (!open) return;
@@ -63,7 +65,7 @@ export function ShoppingPhotoEditorModal({
         if (active) setItems(Array.isArray(res.items) ? res.items : []);
       })
       .catch(() => {
-        if (active) onNotify('Não foi possível carregar os itens.', 'error');
+        if (active) onNotifyRef.current('Não foi possível carregar os itens.', 'error');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -71,7 +73,7 @@ export function ShoppingPhotoEditorModal({
     return () => {
       active = false;
     };
-  }, [open, onNotify]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -170,24 +172,25 @@ export function ShoppingPhotoEditorModal({
     }
   };
 
-  const handleDeleteEntry = async (entry: PhotoCatalogEntry) => {
+  const handleDeleteEntry = (entry: PhotoCatalogEntry) => {
     if (savingKey !== null) return;
     if (!window.confirm(`Excluir "${entry.titulo}"?`)) return;
 
-    setSavingKey(entry.canonicalKey);
-    try {
-      await api(
-        `/shopping/photos/${encodeURIComponent(entry.canonicalKey)}?titulo=${encodeURIComponent(entry.titulo)}`,
-        { method: 'DELETE' }
-      );
-      setItems((prev) => prev.filter((item) => item.canonicalKey !== entry.canonicalKey));
-      onPhotoUpdated();
-      onNotify(`Item excluído: ${entry.titulo}`);
-    } catch {
-      onNotify('Não foi possível excluir o item.', 'error');
-    } finally {
-      setSavingKey(null);
-    }
+    // Exclusão otimista imediata em segundo plano (sem recarregar a lista)
+    const snapshot = items;
+    setItems((prev) => prev.filter((item) => item.canonicalKey !== entry.canonicalKey));
+
+    void api(
+      `/shopping/photos/${encodeURIComponent(entry.canonicalKey)}?titulo=${encodeURIComponent(entry.titulo)}`,
+      { method: 'DELETE' }
+    )
+      .then(() => {
+        onPhotoUpdated();
+      })
+      .catch(() => {
+        setItems(snapshot);
+        onNotifyRef.current('Não foi possível excluir o item.', 'error');
+      });
   };
 
   const handleTouchStart = (entry: PhotoCatalogEntry, event: TouchEvent<HTMLDivElement>) => {

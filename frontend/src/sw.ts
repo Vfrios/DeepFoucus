@@ -2,7 +2,7 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v13-swipe-flex';
+const CACHE = 'wall-v14-optimistic-delete';
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(
