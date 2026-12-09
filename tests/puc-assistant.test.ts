@@ -740,3 +740,60 @@ test('12. Repositórios públicos GitHub: extrai URLs (tree/blob/repo), consulta
   assert.ok(ctx.promptDataBlock.includes('abstract class Forma'));
   assert.ok(ctx.usedSources.some((s) => s.kind === 'repositorio_publico'));
 });
+
+test('Agrupa Sprint Final junto com Sprint 1..4 no mesmo trabalho prático mesmo com submission_types diferente', () => {
+  const assignments: AssignmentRecord[] = [
+    {
+      canvas_id: 101,
+      course_id: 30,
+      name: 'Trabalho Prático - Sprint 1',
+      due_at: '2026-09-10T23:59:00Z',
+      submission_types: ['online_upload'],
+      group_category_id: 77,
+    },
+    {
+      canvas_id: 102,
+      course_id: 30,
+      name: 'Trabalho Prático - Sprint 2',
+      due_at: '2026-09-25T23:59:00Z',
+      submission_types: ['online_upload'],
+      group_category_id: 77,
+    },
+    {
+      canvas_id: 103,
+      course_id: 30,
+      name: 'Trabalho Prático - Sprint 3',
+      due_at: '2026-10-15T23:59:00Z',
+      submission_types: ['online_upload'],
+      group_category_id: 77,
+    },
+    {
+      canvas_id: 104,
+      course_id: 30,
+      name: 'Trabalho Prático - Sprint 4',
+      due_at: '2026-11-05T23:59:00Z',
+      submission_types: ['online_upload'],
+      group_category_id: 77,
+    },
+    {
+      canvas_id: 105,
+      course_id: 30,
+      name: 'Sprint Final',
+      due_at: '2026-11-25T23:59:00Z',
+      submission_types: ['online_url'],
+    },
+  ];
+
+  const result = classifyAssignmentsForCourse(30, 'Programação Modular', assignments);
+  assert.equal(result.projects.length, 1);
+  assert.equal(result.projects[0].parts.length, 5);
+  assert.equal(result.projects[0].parts[4].assignment_id, 105);
+  assert.equal(result.projects[0].parts[4].order, 5);
+  assert.equal(result.projects[0].parts[4].depends_on, 104);
+
+  const cFinal = result.classifications.get(105)!;
+  assert.equal(cFinal.assignment_kind, 'multi_part');
+  assert.equal(cFinal.part_order, 5);
+  assert.equal(cFinal.depends_on, 104);
+});
+

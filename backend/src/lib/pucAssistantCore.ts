@@ -515,8 +515,13 @@ export function countReadyToSubmit(
 const SEQUENCE_REGEX =
   /\b(parte|etapa|fase|sprint|marco|entrega\s+parcial|entrega|modulo|módulo|estagio|estágio|versao|versão|iteracao|iteração|passo|bloco)\s*(?:n[º°o.]?\s*)?(\d+|[ivx]{1,4})\b/i;
 
+const FINAL_SEQUENCE_REGEX =
+  /\b(parte|etapa|fase|sprint|marco|entrega|modulo|módulo|estagio|estágio|versao|versão|iteracao|iteração|passo|bloco)\s*(?:[-–—:]\s*)?(final|conclusao|conclusão|encerramento)\b|\b(ultima|última|ultimo|último)\s+(parte|etapa|fase|sprint|marco|entrega|modulo|módulo|estagio|estágio|versao|versão|iteracao|iteração|passo|bloco)\b/i;
+
 const COMPACT_PART_REGEX =
   /\(\s*p(\d{1,2})\s*\)|\b(tp\d*|trabalho\s+pratico|projeto)\s*[-–—:]+\s*\(?p(\d{1,2})\)?/i;
+
+const FINAL_PART_ORDER = 9999;
 
 function romanToNumber(token: string): number | null {
   const map: Record<string, number> = {
@@ -538,6 +543,7 @@ export interface ParsedSequenceInfo {
   matched: boolean;
   keyword: string | null;
   partNumber: number | null;
+  isFinal?: boolean;
   stem: string;
 }
 
@@ -559,6 +565,25 @@ export function parseAssignmentSequence(name: string): ParsedSequenceInfo {
       matched: partNumber !== null && partNumber > 0,
       keyword,
       partNumber,
+      isFinal: false,
+      stem,
+    };
+  }
+
+  const fm = norm.match(FINAL_SEQUENCE_REGEX);
+  if (fm) {
+    const keyword = (fm[1] || fm[4] || '').replace(/\s+/g, ' ').trim();
+    const stem = norm
+      .replace(FINAL_SEQUENCE_REGEX, ' ')
+      .replace(/[-–—:|()[\]/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return {
+      matched: Boolean(keyword),
+      keyword: keyword || null,
+      partNumber: FINAL_PART_ORDER,
+      isFinal: true,
       stem,
     };
   }
@@ -577,11 +602,12 @@ export function parseAssignmentSequence(name: string): ParsedSequenceInfo {
       matched: partNumber !== null && partNumber > 0,
       keyword: 'p',
       partNumber,
+      isFinal: false,
       stem,
     };
   }
 
-  return { matched: false, keyword: null, partNumber: null, stem: norm };
+  return { matched: false, keyword: null, partNumber: null, isFinal: false, stem: norm };
 }
 
 function submissionTypesSignature(types?: string[]): string {
@@ -727,23 +753,71 @@ export function classifyAssignmentsForCourse(
     buckets.set(bucketKey, arr);
   }
 
-  // Mesclar partes individuais (sem group_category_id) que compartilham o mesmo prefixo/stem de um projeto em grupo
+  // Mesclar partes individuais (sem group_category_id) que compartilham o mesmo prefixo/stem ou keyword de um projeto em grupo
   // Ex.: "TP - (P5) Avaliação com heurísticas de Nielsen (individual)" entra no mesmo projeto de "TP - (P1..P6)"
+  // Ex.: "Sprint Final" entra no mesmo projeto de "Sprint 1..4"
   const gcatBuckets = [...buckets.entries()].filter(([k, list]) => k.startsWith('gcat:') && list.length >= 2);
   if (gcatBuckets.length > 0) {
     for (const [key, entries] of [...buckets.entries()]) {
       if (key.startsWith('gcat:')) continue;
       for (const entry of entries) {
-        if (!entry.seq.matched || !entry.seq.stem) continue;
-        const targetGcat = gcatBuckets.find(([, gEntries]) =>
-          gEntries.some((g) => g.seq.matched && g.seq.stem && g.seq.stem === entry.seq.stem)
-        );
+        if (!entry.seq.matched) continue;
+        let targetGcat = entry.seq.stem
+          ? gcatBuckets.find(([, gEntries]) =>
+              gEntries.some((g) => g.seq.matched && g.seq.stem && g.seq.stem === entry.seq.stem)
+            )
+          : undefined;
+
+        if (!targetGcat && entry.seq.keyword) {
+          const matchingByKeyword = gcatBuckets.filter(([, gEntries]) =>
+            gEntries.some((g) => g.seq.matched && g.seq.keyword === entry.seq.keyword)
+          );
+          if (matchingByKeyword.length === 1) {
+            targetGcat = matchingByKeyword[0];
+          }
+        }
+
         if (targetGcat) {
           targetGcat[1].push(entry);
           const remaining = (buckets.get(key) || []).filter((e) => e !== entry);
           if (remaining.length === 0) buckets.delete(key);
           else buckets.set(key, remaining);
         }
+      }
+    }
+  }
+
+  // Mesclar buckets unitários com padrão sequencial (ex.: "Sprint Final" com submission_types ou subtítulo diferente)
+  // em um bucket multi-parte compatível (mesmo stem ou mesma keyword inequívoca no curso)
+  const multiItemBuckets = [...buckets.entries()].filter(([, list]) => list.length >= 2);
+  if (multiItemBuckets.length > 0) {
+    for (const [key, entries] of [...buckets.entries()]) {
+      if (entries.length !== 1) continue;
+      const entry = entries[0];
+      if (!entry.seq.matched) continue;
+
+      let targetBucket = entry.seq.stem
+        ? multiItemBuckets.find(
+            ([mKey, mEntries]) =>
+              mKey !== key &&
+              mEntries.some((m) => m.seq.matched && m.seq.stem && m.seq.stem === entry.seq.stem)
+          )
+        : undefined;
+
+      if (!targetBucket && entry.seq.keyword) {
+        const matchingByKeyword = multiItemBuckets.filter(
+          ([mKey, mEntries]) =>
+            mKey !== key &&
+            mEntries.some((m) => m.seq.matched && m.seq.keyword === entry.seq.keyword)
+        );
+        if (matchingByKeyword.length === 1) {
+          targetBucket = matchingByKeyword[0];
+        }
+      }
+
+      if (targetBucket) {
+        targetBucket[1].push(entry);
+        buckets.delete(key);
       }
     }
   }
@@ -777,7 +851,11 @@ export function classifyAssignmentsForCourse(
 
     const representativeStem =
       sorted.find((e) => e.seq.stem.length >= 3)?.seq.stem ||
-      sorted[0].assignment.name.replace(SEQUENCE_REGEX, '').replace(/[-–—:|]+$/g, '').trim() ||
+      sorted[0].assignment.name
+        .replace(SEQUENCE_REGEX, '')
+        .replace(FINAL_SEQUENCE_REGEX, '')
+        .replace(/[-–—:|]+$/g, '')
+        .trim() ||
       courseName;
 
     const displayTitle =

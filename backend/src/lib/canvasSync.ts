@@ -784,23 +784,72 @@ async function syncSingleCourse(
         }
       }
 
-      // Somente arquivos de módulo cujo content_id não veio na listagem /courses/:cid/files
-      const missingModuleRefs: Array<{ contentId: number; moduleName: string }> = [];
+      // Arquivos citados em módulos, descrições de trabalhos, avisos e páginas que não vieram em /courses/:cid/files
+      const missingRefs: Array<{ contentId: number; fallbackOrigin: string }> = [];
+      const addMissingRef = (contentId: number, fallbackOrigin: string) => {
+        if (!Number.isSafeInteger(contentId) || contentId <= 0) return;
+        if (filesMap.has(contentId)) return;
+        missingRefs.push({ contentId, fallbackOrigin });
+      };
+
+      const extractFileIdsFromHtml = (html: unknown): number[] => {
+        if (typeof html !== 'string' || !html) return [];
+        const ids = new Set<number>();
+        const re = /\/files\/(\d+)/gi;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(html)) !== null) {
+          const fid = Number(match[1]);
+          if (Number.isSafeInteger(fid) && fid > 0) ids.add(fid);
+        }
+        return Array.from(ids);
+      };
+
       for (const m of modules) {
         if (!Array.isArray(m.items)) continue;
         for (const item of m.items) {
-          if (
-            item.type === 'File' &&
-            typeof item.content_id === 'number' &&
-            !filesMap.has(item.content_id)
-          ) {
-            missingModuleRefs.push({ contentId: item.content_id, moduleName: m.name || 'Módulos' });
+          if (item.type === 'File' && typeof item.content_id === 'number') {
+            addMissingRef(item.content_id, m.name || 'Módulos');
           }
         }
       }
 
+      const [courseAssignmentsForFiles, courseAnnouncementsForFiles, coursePagesForFiles] =
+        await Promise.all([
+          db
+            .collection('canvas_assignments')
+            .find({ course_id: courseId }, { projection: { name: 1, description: 1 } })
+            .toArray(),
+          db
+            .collection('canvas_announcements')
+            .find({ course_id: courseId }, { projection: { title: 1, message: 1 } })
+            .toArray(),
+          db
+            .collection('canvas_pages')
+            .find({ course_id: courseId }, { projection: { title: 1, body: 1 } })
+            .toArray(),
+        ]);
+
+      for (const a of courseAssignmentsForFiles) {
+        const label = a.name ? `Trabalhos / ${String(a.name)}` : 'Trabalhos';
+        for (const fid of extractFileIdsFromHtml(a.description)) {
+          addMissingRef(fid, label);
+        }
+      }
+      for (const ann of courseAnnouncementsForFiles) {
+        const label = ann.title ? `Avisos / ${String(ann.title)}` : 'Avisos';
+        for (const fid of extractFileIdsFromHtml(ann.message)) {
+          addMissingRef(fid, label);
+        }
+      }
+      for (const pg of coursePagesForFiles) {
+        const label = pg.title ? `Páginas / ${String(pg.title)}` : 'Páginas';
+        for (const fid of extractFileIdsFromHtml(pg.body)) {
+          addMissingRef(fid, label);
+        }
+      }
+
       const uniqueMissing = Array.from(
-        new Map(missingModuleRefs.map((ref) => [ref.contentId, ref])).values()
+        new Map(missingRefs.map((ref) => [ref.contentId, ref])).values()
       );
       await Promise.all(
         uniqueMissing.map((ref) =>
@@ -811,7 +860,7 @@ async function syncSingleCourse(
               if (typeof meta.id === 'number' && !filesMap.has(meta.id)) {
                 const originPath =
                   (meta.folder_id && folderPathById.get(meta.folder_id)) ||
-                  ref.moduleName ||
+                  ref.fallbackOrigin ||
                   'Módulos';
                 filesMap.set(meta.id, { file: meta, originPath });
               }

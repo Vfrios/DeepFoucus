@@ -822,14 +822,76 @@
 /* ---- Arquivos ---- */
 .puc-files-wrap { display: flex; flex-direction: column; gap: 12px; }
 
+.puc-files-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .puc-file-search {
-  width: 100%;
+  flex: 1 1 220px;
+  min-width: 0;
   min-height: 40px;
   padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--ink);
   color: var(--paper);
+}
+
+.puc-file-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--ink);
+}
+
+.puc-file-mode-btn {
+  background: transparent;
+  border: 0;
+  color: var(--mute);
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.puc-file-mode-btn.is-active {
+  background: var(--panel);
+  color: var(--paper);
+}
+
+.puc-file-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.puc-file-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  color: var(--mute);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.puc-file-cat-chip span {
+  opacity: 0.8;
+  font-weight: 500;
+}
+
+.puc-file-cat-chip.is-active {
+  border-color: var(--accent, var(--paper));
+  color: var(--paper);
+  background: var(--panel);
 }
 
 .puc-folder-group {
@@ -867,8 +929,21 @@
   border-top: 1px solid var(--line);
 }
 
-.puc-file-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.puc-file-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.puc-file-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.puc-file-ext {
+  flex: 0 0 auto;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--mute);
+  background: var(--panel);
+}
 .puc-file-name { font-size: 0.88rem; word-break: break-word; }
+.puc-file-meta { font-size: 0.76rem; }
 
 /* ---- Mobile Summary ---- */
 .puc-mobile-summary { display: flex; flex-direction: column; gap: 14px; }

@@ -900,6 +900,39 @@ r.get('/:cid/pages/:slug', async (req, res, next) => {
   }
 });
 
+function extractCanvasFileLinksFromHtml(html: unknown): Array<{ fileId: number; label: string }> {
+  if (typeof html !== 'string' || !html) return [];
+  const found = new Map<number, string>();
+  const stripTags = (raw: string) =>
+    raw
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(html)) !== null) {
+    const attrs = m[1] || '';
+    const idMatch = attrs.match(/\/files\/(\d+)/i);
+    if (!idMatch) continue;
+    const fid = Number(idMatch[1]);
+    if (!Number.isSafeInteger(fid) || fid <= 0 || found.has(fid)) continue;
+    const label = stripTags(m[2] || '') || `Arquivo ${fid}`;
+    found.set(fid, label);
+  }
+
+  const looseRe = /\/files\/(\d+)/gi;
+  while ((m = looseRe.exec(html)) !== null) {
+    const fid = Number(m[1]);
+    if (!Number.isSafeInteger(fid) || fid <= 0 || found.has(fid)) continue;
+    found.set(fid, `Arquivo ${fid}`);
+  }
+
+  return Array.from(found.entries()).map(([fileId, label]) => ({ fileId, label }));
+}
+
 // GET /api/puc/:cid/files
 r.get('/:cid/files', async (req, res, next) => {
   try {
@@ -909,15 +942,51 @@ r.get('/:cid/files', async (req, res, next) => {
       return;
     }
     const db = await getDb();
-    const list = await db
-      .collection('canvas_files')
-      .find({ course_id: cid })
-      .sort({ origin_path: 1, display_name: 1 })
-      .toArray();
+    const [list, courseAssignments] = await Promise.all([
+      db
+        .collection('canvas_files')
+        .find({ course_id: cid })
+        .sort({ origin_path: 1, display_name: 1 })
+        .toArray(),
+      db
+        .collection('canvas_assignments')
+        .find(
+          { course_id: cid },
+          {
+            projection: {
+              canvas_id: 1,
+              name: 1,
+              description: 1,
+              attachments: 1,
+              submitted_at: 1,
+              updated_at: 1,
+              due_at: 1,
+            },
+          }
+        )
+        .toArray(),
+    ]);
 
-    res.json(
-      list.map((f) => ({
-        id: Number(f.canvas_id),
+    type CourseFileItem = {
+      id: number;
+      courseId: number;
+      displayName: string;
+      filename: string;
+      originPath: string;
+      size: number;
+      contentType: string;
+      updatedAt: Date | string | null;
+      htmlUrl: string | null;
+      source: 'course' | 'assignment' | 'submission';
+      assignmentName: string | null;
+    };
+
+    const byId = new Map<number, CourseFileItem>();
+    for (const f of list) {
+      const id = Number(f.canvas_id);
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      byId.set(id, {
+        id,
         courseId: Number(f.course_id),
         displayName: String(f.display_name || f.filename || ''),
         filename: String(f.filename || ''),
@@ -926,8 +995,76 @@ r.get('/:cid/files', async (req, res, next) => {
         contentType: String(f.content_type || 'application/octet-stream'),
         updatedAt: f.updated_at ?? null,
         htmlUrl: f.html_url ?? null,
-      }))
-    );
+        source: 'course',
+        assignmentName: null,
+      });
+    }
+
+    for (const a of courseAssignments) {
+      const aName = String(a.name || '').trim() || 'Trabalho';
+      const fallbackDate = a.updated_at ?? a.due_at ?? null;
+
+      // 1) Arquivos referenciados na descrição do trabalho / sprint
+      for (const ref of extractCanvasFileLinksFromHtml(a.description)) {
+        const existing = byId.get(ref.fileId);
+        if (existing) {
+          if (!existing.assignmentName) {
+            existing.assignmentName = aName;
+            existing.source = 'assignment';
+          }
+        } else {
+          byId.set(ref.fileId, {
+            id: ref.fileId,
+            courseId: cid,
+            displayName: ref.label,
+            filename: ref.label,
+            originPath: `Trabalhos / ${aName}`,
+            size: 0,
+            contentType: 'application/octet-stream',
+            updatedAt: fallbackDate,
+            htmlUrl: null,
+            source: 'assignment',
+            assignmentName: aName,
+          });
+        }
+      }
+
+      // 2) Anexos enviados nas entregas do trabalho / sprint
+      if (Array.isArray(a.attachments)) {
+        for (const att of a.attachments) {
+          const attId = Number(att?.id);
+          if (!Number.isSafeInteger(attId) || attId <= 0) continue;
+          const displayName = String(att.display_name || att.filename || `Anexo ${attId}`);
+          const existing = byId.get(attId);
+          if (existing) {
+            existing.source = 'submission';
+            existing.assignmentName = existing.assignmentName || aName;
+          } else {
+            byId.set(attId, {
+              id: attId,
+              courseId: cid,
+              displayName,
+              filename: String(att.filename || displayName),
+              originPath: `Minhas entregas / ${aName}`,
+              size: Number(att.size || 0),
+              contentType: String(att.content_type || 'application/octet-stream'),
+              updatedAt: a.submitted_at ?? fallbackDate,
+              htmlUrl: null,
+              source: 'submission',
+              assignmentName: aName,
+            });
+          }
+        }
+      }
+    }
+
+    const result = Array.from(byId.values()).sort((x, y) => {
+      const p = x.originPath.localeCompare(y.originPath);
+      if (p !== 0) return p;
+      return x.displayName.localeCompare(y.displayName);
+    });
+
+    res.json(result);
   } catch (err) {
     next(err);
   }
