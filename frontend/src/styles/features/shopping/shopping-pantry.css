@@ -157,6 +157,8 @@
   display: grid;
   place-items: center;
   padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)) 16px;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 .shopping-barcode-modal {
@@ -1062,6 +1064,9 @@
   gap: 8px;
   overflow-y: auto;
   max-height: 64dvh;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .shopping-photo-editor-row {

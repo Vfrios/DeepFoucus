@@ -2,7 +2,7 @@
 export {};
 declare const self: any;
 
-const CACHE = 'wall-v14-optimistic-delete';
+const CACHE = 'wall-v15-modal-scroll-lock';
 
 self.addEventListener('install', (e: any) => {
   e.waitUntil(
