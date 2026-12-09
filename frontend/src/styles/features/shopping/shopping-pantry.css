@@ -1137,3 +1137,24 @@
   color: var(--paper);
   border-color: rgba(134, 215, 192, .65);
 }
+
+.shopping-photo-editor-del-btn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mute);
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.shopping-photo-editor-del-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, .35);
+}

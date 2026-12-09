@@ -202,6 +202,34 @@ r.patch('/photos/ean', requireRole(['owner']), async (req, res, next) => {
   }
 });
 
+r.delete('/photos/:key', requireRole(['owner']), async (req, res, next) => {
+  try {
+    const canonicalKey = decodeURIComponent(String(req.params.key || '')).trim();
+    if (!canonicalKey) {
+      res.status(400).json({ error: 'chave_invalida' });
+      return;
+    }
+    const db = await getDb();
+    const photosCol = db.collection('shopping_photos');
+    const existing = await photosCol.findOne({ canonicalKey });
+    if (!existing) {
+      res.status(404).json({ error: 'foto_nao_encontrada' });
+      return;
+    }
+    await photosCol.deleteOne({ canonicalKey });
+    if (typeof existing.imageUrl === 'string' && existing.imageUrl.trim()) {
+      await db.collection<ShoppingItem>('shopping').updateMany(
+        { imageUrl: existing.imageUrl },
+        { $unset: { imageUrl: '' } }
+      );
+      notifyAndroid('RELOAD_SHOPPING');
+    }
+    res.json({ sucesso: true, canonicalKey });
+  } catch (err) {
+    next(err);
+  }
+});
+
 r.post('/photos', async (req, res, next) => {
   try {
     const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';

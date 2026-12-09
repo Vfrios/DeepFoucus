@@ -108,6 +108,25 @@ export function ShoppingPhotoEditorModal({
     }
   };
 
+  const handleDeletePhoto = async (entry: PhotoCatalogEntry) => {
+    if (savingKey !== null || !entry.imageUrl) return;
+    if (!window.confirm(`Remover a foto cadastrada de "${entry.titulo}"?`)) return;
+
+    setSavingKey(entry.canonicalKey);
+    try {
+      await api(`/shopping/photos/${encodeURIComponent(entry.canonicalKey)}`, {
+        method: 'DELETE',
+      });
+      setItems((prev) => prev.filter((item) => item.canonicalKey !== entry.canonicalKey));
+      onPhotoUpdated();
+      onNotify(`Foto removida: ${entry.titulo}`);
+    } catch {
+      onNotify('Não foi possível remover a foto.', 'error');
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -256,25 +275,41 @@ export function ShoppingPhotoEditorModal({
                       </span>
                     </button>
                     {entry.imageUrl && (
-                      <button
-                        type="button"
-                        className="shopping-photo-editor-ean-btn"
-                        disabled={savingKey !== null}
-                        aria-label={`Vincular código de barras em ${entry.titulo}`}
-                        title="Vincular código de barras (EAN)"
-                        onClick={() => setBarcodeTarget(entry)}
-                      >
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-                          <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-                          <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-                          <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-                          <path d="M7 8v8" />
-                          <path d="M11 8v8" />
-                          <path d="M14 8v8" />
-                          <path d="M17 8v8" />
-                        </svg>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="shopping-photo-editor-ean-btn"
+                          disabled={savingKey !== null}
+                          aria-label={`Vincular código de barras em ${entry.titulo}`}
+                          title="Vincular código de barras (EAN)"
+                          onClick={() => setBarcodeTarget(entry)}
+                        >
+                          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                            <path d="M7 8v8" />
+                            <path d="M11 8v8" />
+                            <path d="M14 8v8" />
+                            <path d="M17 8v8" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="shopping-photo-editor-del-btn"
+                          disabled={savingKey !== null}
+                          aria-label={`Excluir foto de ${entry.titulo}`}
+                          title="Excluir foto cadastrada"
+                          onClick={() => void handleDeletePhoto(entry)}
+                        >
+                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 6h18" />
+                            <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          </svg>
+                        </button>
+                      </>
                     )}
                   </li>
                 );
