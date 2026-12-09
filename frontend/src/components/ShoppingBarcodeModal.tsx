@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 
@@ -101,7 +102,7 @@ export function ShoppingBarcodeModal({
     onDetected(digits);
   };
 
-  return (
+  return createPortal(
     <div className="shopping-barcode-backdrop" role="dialog" aria-modal="true" aria-label="Ler código de barras" onClick={onClose}>
       <div className="shopping-barcode-modal" onClick={(e) => e.stopPropagation()}>
         <div className="shopping-barcode-head">
@@ -138,6 +139,7 @@ export function ShoppingBarcodeModal({
           </button>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

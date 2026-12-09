@@ -1,4 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../lib/api';
 import {
   toCloudinaryThumbUrl,
@@ -197,7 +198,7 @@ export function ShoppingPhotoEditorModal({
     }
   };
 
-  return (
+  return createPortal(
     <>
       <div
         className="shopping-barcode-backdrop"
@@ -324,6 +325,7 @@ export function ShoppingPhotoEditorModal({
         onClose={() => setBarcodeTarget(null)}
         onDetected={(ean) => void handleLinkBarcode(ean)}
       />
-    </>
+    </>,
+    document.body
   );
 }
