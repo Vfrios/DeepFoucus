@@ -63,6 +63,23 @@ test('matches product photo references across packaging/brand variations and bui
   assert.ok(m3);
   assert.equal(m3.photo.canonicalKey, 'leite');
 
+  const m4 = findBestPhotoMatch('Caixa de Leite', photos);
+  assert.ok(m4);
+  assert.equal(m4.photo.canonicalKey, 'leite');
+
+  // Mesmo quando só existe foto de "Leite", NÃO deve herdar para Creme de Leite / Leite Condensado / Doce de Leite
+  const onlyLeite = [photos[1]];
+  assert.equal(findBestPhotoMatch('Creme de Leite', onlyLeite), null);
+  assert.equal(findBestPhotoMatch('Caixa de Creme de Leite', onlyLeite), null);
+  assert.equal(findBestPhotoMatch('Leite Condensado', onlyLeite), null);
+  assert.equal(findBestPhotoMatch('Doce de Leite', onlyLeite), null);
+  assert.equal(findBestPhotoMatch('Caixa de Leite', onlyLeite)?.photo.canonicalKey, 'leite');
+
+  // E quando só existe foto de "Creme de Leite", NÃO deve herdar para "Leite" ou "Caixa de Leite"
+  const onlyCreme = [photos[0]];
+  assert.equal(findBestPhotoMatch('Leite', onlyCreme), null);
+  assert.equal(findBestPhotoMatch('Caixa de Leite', onlyCreme), null);
+
   assert.equal(
     toCloudinaryThumbUrl('https://res.cloudinary.com/demo/image/upload/v1/a.jpg', 150),
     'https://res.cloudinary.com/demo/image/upload/w_150,h_150,c_fill,q_auto,f_auto/v1/a.jpg'

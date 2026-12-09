@@ -145,6 +145,21 @@ export function toCloudinaryThumbUrl(url: string, size = 150): string {
   return `${trimmed.slice(0, idx + marker.length)}w_${size},h_${size},c_fill,q_auto,f_auto/${after}`;
 }
 
+// Qualificadores que transformam um item base de 1 palavra em outro produto completamente diferente
+// Ex.: "leite" != "leite condensado" / "leite em po"; "agua" != "agua sanitaria"; "papel" != "papel higienico"
+const DISTINCT_PRODUCT_QUALIFIERS = new Set([
+  'condensado', 'po', 'coco', 'soja', 'aveia', 'amendoa', 'fermentado',
+  'sanitaria', 'oxigenada', 'tonica', 'coco',
+  'higienico', 'toalha', 'aluminio', 'manteiga', 'filme', 'sulfite',
+  'trigo', 'mandioca', 'rosca', 'milho', 'aveia', 'arroz',
+  'queijo', 'forma', 'alho', 'mel', 'batata',
+  'tomate', 'shoyu', 'ingles', 'pimenta', 'barbecue', 'branco', 'madeira',
+  'oliva', 'girassol', 'canola', 'gergelim',
+  'ralado', 'cremoso', 'fatiado',
+  'moida', 'seca', 'sol',
+  'instantaneo', 'parafuso', 'penne', 'espaguete', 'lasanha',
+]);
+
 export function findBestPhotoMatch(
   itemName: string,
   photos: ShoppingPhotoDoc[]
@@ -170,11 +185,18 @@ export function findBestPhotoMatch(
     // 1) Match exato canônico (ex.: "Creme de Leite" === "Caixa de Creme de Leite")
     if (photoProfile.canonicalKey === itemProfile.canonicalKey) {
       score = 1000 + photoProfile.tokens.length * 20;
-    } else {
-      // 2) Todos os tokens da foto estão contidos no item (ex.: foto "creme leite" em "creme leite bh")
+    } else if (itemProfile.tokens[0] === photoProfile.tokens[0]) {
+      // Para variações (subset), o substantivo principal (primeiro token) precisa coincidir:
+      // "Creme de Leite" (creme) != "Leite" (leite), "Molho de Tomate" (molho) != "Tomate" (tomate)
       const photoInItem = photoProfile.tokens.every((t) => itemTokenSet.has(t));
       if (photoInItem) {
-        score = 500 + photoProfile.tokens.length * 50 - (itemProfile.tokens.length - photoProfile.tokens.length) * 5;
+        const extraItemTokens = itemProfile.tokens.filter((t) => !photoProfile.tokens.includes(t));
+        const hasDistinctQualifier =
+          photoProfile.tokens.length === 1 &&
+          extraItemTokens.some((t) => DISTINCT_PRODUCT_QUALIFIERS.has(t));
+        if (!hasDistinctQualifier) {
+          score = 500 + photoProfile.tokens.length * 50 - extraItemTokens.length * 5;
+        }
       } else {
         // 3) Todos os tokens do item estão contidos na foto (ex.: item "creme leite" vs foto "creme leite piracanjuba")
         const photoTokenSet = new Set(photoProfile.tokens);
