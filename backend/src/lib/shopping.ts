@@ -3,6 +3,7 @@ import { callAI } from './ai';
 import { getItemEmoji } from './icons';
 import { getDb } from './mongo';
 import { notifyAndroid } from './realtime';
+import { matchShoppingPhoto } from './shoppingPhotos';
 
 export type ShoppingStatus = 'dispensa' | 'carrinho';
 export type ShoppingAdjustContext = 'dispensa' | 'carrinho';
@@ -11,6 +12,7 @@ export interface ShoppingItem {
   _id?: ObjectId;
   item: string;
   emoji?: string | null;
+  imageUrl?: string | null;
   quantidade: string;
   status: ShoppingStatus;
   quantidadeEmCasa?: number;
@@ -152,17 +154,25 @@ export async function addShoppingItem(
   input: string,
   status: ShoppingStatus = 'carrinho',
   quantidade = '1',
-  options: { normalize?: boolean; clearCart?: boolean } = {}
+  options: { normalize?: boolean; clearCart?: boolean; imageUrl?: string | null } = {}
 ): Promise<ShoppingItem> {
   const item = options.normalize === false ? input.trim() : await normalizeShoppingItem(input);
   if (!item || item.length > 200) throw new Error('invalid_shopping_item');
   const cleanQty = quantidade.trim().slice(0, 80) || '1';
   const numericQty = parseQuantityNumber(cleanQty, 1);
-  const collection = (await getDb()).collection<ShoppingItem>('shopping');
+  const db = await getDb();
+  const collection = db.collection<ShoppingItem>('shopping');
   await consolidateDuplicateShoppingItems(collection);
   const existingItems = await collection.find().toArray();
   const key = ingredientKey(item);
   const existing = existingItems.find((entry) => ingredientKey(entry.item) === key);
+
+  let resolvedImageUrl =
+    typeof options.imageUrl === 'string' && options.imageUrl.trim() ? options.imageUrl.trim() : null;
+  if (!resolvedImageUrl && !existing?.imageUrl) {
+    const matched = await matchShoppingPhoto(db, item);
+    if (matched) resolvedImageUrl = matched.photo.imageUrl;
+  }
 
   if (existing && existing._id) {
     const emCasa = getQuantidadeEmCasa(existing);
@@ -183,6 +193,7 @@ export async function addShoppingItem(
         $set: {
           item: existing.item || item,
           emoji: existing.emoji || getItemEmoji(item),
+          ...(resolvedImageUrl || existing.imageUrl ? { imageUrl: resolvedImageUrl || existing.imageUrl } : {}),
           quantidade: nextQuantidade,
           status: nextStatus,
           quantidadeEmCasa: nextEmCasa,
@@ -199,6 +210,7 @@ export async function addShoppingItem(
   const document: ShoppingItem = {
     item,
     emoji: getItemEmoji(item),
+    ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
     quantidade: cleanQty,
     status,
     quantidadeEmCasa: status === 'dispensa' ? numericQty : 0,

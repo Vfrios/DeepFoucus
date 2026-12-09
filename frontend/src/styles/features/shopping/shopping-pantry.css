@@ -63,6 +63,19 @@
   font-size: 1.3rem;
   line-height: 1;
   opacity: 1;
+  overflow: hidden;
+}
+
+.shopping-emoji.has-photo {
+  background: rgba(255, 255, 255, .92);
+  border-color: rgba(255, 255, 255, .16);
+}
+
+.shopping-item-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .shopping-list li .task-text {
@@ -75,10 +88,59 @@
 
 .shopping-add {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 10px;
   margin: 6px 0 12px;
   flex-shrink: 0;
+  align-items: stretch;
+}
+
+.shopping-photo-file-input {
+  display: none;
+}
+
+.shopping-photo-btn {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--paper);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color .16s ease, opacity .16s ease, transform .12s ease;
+}
+
+.shopping-photo-btn:hover:not(:disabled) {
+  border-color: rgba(134, 215, 192, .65);
+}
+
+.shopping-photo-btn:disabled {
+  opacity: .38;
+  cursor: not-allowed;
+}
+
+.shopping-photo-btn.has-preview {
+  opacity: 1;
+  border-color: rgba(134, 215, 192, .75);
+  background: rgba(255, 255, 255, .92);
+  cursor: default;
+}
+
+.shopping-photo-btn.is-uploading {
+  opacity: .65;
+  cursor: progress;
+}
+
+.shopping-photo-btn-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .shopping-qty-combobox {
@@ -304,7 +366,7 @@
   }
 
   .shopping-add {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 
   .shopping-add-button {
@@ -365,7 +427,7 @@
 
 @media (max-width: 480px) {
   .shopping-add {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
   }
 
   .shopping-add-button {

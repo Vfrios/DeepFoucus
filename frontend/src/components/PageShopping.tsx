@@ -6,6 +6,12 @@ import { checkoutConfirmationMode, reviewShoppingCheckout } from '../lib/shoppin
 import { parseReceiptCandidates } from '../lib/receiptOcr';
 import { prepareReceiptCanvas, receiptToJpegDataUrl, rotateCanvas } from '../lib/receiptImage';
 import { snapToKnownProducts } from '../lib/receiptVocabulary';
+import {
+  toCloudinaryThumbUrl,
+  uploadPhotoToCloudinary,
+  type CloudinaryPhotoConfig,
+  type MatchedShoppingPhoto,
+} from '../lib/cloudinaryPhoto';
 
 type ShoppingTab = 'carrinho' | 'dispensa' | 'receitas';
 type ShoppingStatus = Exclude<ShoppingTab, 'receitas'>;
@@ -13,6 +19,7 @@ interface ShoppingItem {
   _id: string;
   item: string;
   emoji?: string;
+  imageUrl?: string | null;
   quantidade: string;
   status: 'dispensa' | 'carrinho';
   quantidadeEmCasa?: number;
@@ -211,12 +218,97 @@ export default function PageShopping() {
   const [receiptError, setReceiptError] = useState('');
   const [receiptItems, setReceiptItems] = useState<ReceiptDraft[]>([]);
   const [addingReceiptItems, setAddingReceiptItems] = useState(false);
+  const [photoConfig, setPhotoConfig] = useState<CloudinaryPhotoConfig>({
+    enabled: false,
+    cloudName: '',
+    uploadPreset: 'estoque_app',
+  });
+  const [matchedPhotos, setMatchedPhotos] = useState<Record<ShoppingStatus, MatchedShoppingPhoto | null>>({
+    carrinho: null,
+    dispensa: null,
+  });
+  const [draftPhotoUrls, setDraftPhotoUrls] = useState<Record<ShoppingStatus, string | null>>({
+    carrinho: null,
+    dispensa: null,
+  });
+  const [uploadingPhotoStatus, setUploadingPhotoStatus] = useState<ShoppingStatus | null>(null);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
+  const photoInputRefs = useRef<Record<ShoppingStatus, HTMLInputElement | null>>({
+    carrinho: null,
+    dispensa: null,
+  });
   const mutationQueuesRef = useRef(new Map<string, Promise<void>>());
   const pendingMutationsRef = useRef(0);
   const pendingByKeyRef = useRef(new Map<string, number>());
   const reloadAfterMutationsRef = useRef(false);
   const tempToRealIdsRef = useRef(new Map<string, string>());
   const tempIdSequenceRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    api<CloudinaryPhotoConfig>('/shopping/photo-config')
+      .then((cfg) => {
+        if (active && cfg) setPhotoConfig(cfg);
+      })
+      .catch(() => {
+        // fallback silencioso se endpoint não responder
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const query = newItems.carrinho.trim();
+    if (!query || query.length < 2) {
+      setMatchedPhotos((prev) => (prev.carrinho ? { ...prev, carrinho: null } : prev));
+      setDraftPhotoUrls((prev) => (prev.carrinho ? { ...prev, carrinho: null } : prev));
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<{ matched: boolean; photo: MatchedShoppingPhoto | null }>(
+        `/shopping/photos/match?q=${encodeURIComponent(query)}`
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setMatchedPhotos((prev) => ({ ...prev, carrinho: res.matched ? res.photo : null }));
+        })
+        .catch(() => {
+          if (!cancelled) setMatchedPhotos((prev) => ({ ...prev, carrinho: null }));
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [newItems.carrinho]);
+
+  useEffect(() => {
+    const query = newItems.dispensa.trim();
+    if (!query || query.length < 2) {
+      setMatchedPhotos((prev) => (prev.dispensa ? { ...prev, dispensa: null } : prev));
+      setDraftPhotoUrls((prev) => (prev.dispensa ? { ...prev, dispensa: null } : prev));
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<{ matched: boolean; photo: MatchedShoppingPhoto | null }>(
+        `/shopping/photos/match?q=${encodeURIComponent(query)}`
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setMatchedPhotos((prev) => ({ ...prev, dispensa: res.matched ? res.photo : null }));
+        })
+        .catch(() => {
+          if (!cancelled) setMatchedPhotos((prev) => ({ ...prev, dispensa: null }));
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [newItems.dispensa]);
 
   const updateLists = useCallback((update: (current: ShoppingLists) => ShoppingLists) => {
     const next = update(listsRef.current);
@@ -479,18 +571,27 @@ export default function PageShopping() {
         : noCarrinho > 0 ? String(nextNoCarrinho) : quantidade,
       quantidadeEmCasa: nextEmCasa,
       quantidadeNoCarrinho: nextNoCarrinho,
+      imageUrl: draftPhotoUrls[status] || matchedPhotos[status]?.imageUrl || existing?.imageUrl || null,
     };
 
+    const selectedImageUrl = draftPhotoUrls[status] || matchedPhotos[status]?.imageUrl || null;
     setError('');
     updateLists((current) => setShoppingItemViews(current, key, optimisticItem));
     setNewItems((current) => ({ ...current, [status]: '' }));
     setQuantities((current) => ({ ...current, [status]: '1' }));
+    setDraftPhotoUrls((current) => ({ ...current, [status]: null }));
+    setMatchedPhotos((current) => ({ ...current, [status]: null }));
 
     queueMutation(key, async () => {
       try {
         const saved = await api<ShoppingItem>('/shopping/add', {
           method: 'POST',
-          body: JSON.stringify({ item: itemName, status, quantidade }),
+          body: JSON.stringify({
+            item: itemName,
+            status,
+            quantidade,
+            ...(selectedImageUrl ? { imageUrl: selectedImageUrl } : {}),
+          }),
         });
         if (tempId.startsWith('temp-')) tempToRealIdsRef.current.set(tempId, saved._id);
         updateLists((current) =>
@@ -501,6 +602,54 @@ export default function PageShopping() {
         showToast('Não foi possível adicionar o item. Tente novamente.', 'error');
       }
     });
+  };
+
+  const handleItemPhotoSelected = async (status: ShoppingStatus, event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const itemName = newItems[status].trim();
+    if (!itemName) {
+      showToast('Digite o nome do item antes de tirar a foto.', 'error');
+      return;
+    }
+    if (!photoConfig.enabled || !photoConfig.cloudName) {
+      showToast('Configure a variável API_FOTO no servidor para enviar fotos.', 'error');
+      return;
+    }
+
+    setUploadingPhotoStatus(status);
+    try {
+      const secureUrl = await uploadPhotoToCloudinary(
+        file,
+        photoConfig.cloudName,
+        photoConfig.uploadPreset
+      );
+      const saved = await api<{ photo: MatchedShoppingPhoto; propagatedCount: number }>(
+        '/shopping/photos',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            titulo: itemName,
+            imageUrl: secureUrl,
+          }),
+        }
+      );
+      setDraftPhotoUrls((prev) => ({ ...prev, [status]: saved.photo.imageUrl }));
+      setMatchedPhotos((prev) => ({ ...prev, [status]: saved.photo }));
+      showToast(`Foto salva para "${itemName}"!`);
+      if (saved.propagatedCount > 0) {
+        void load();
+      }
+    } catch (cause) {
+      showToast(
+        cause instanceof Error ? cause.message : 'Não foi possível enviar a foto.',
+        'error'
+      );
+    } finally {
+      setUploadingPhotoStatus((current) => (current === status ? null : current));
+    }
   };
 
   const addItem = async (event: FormEvent, status: ShoppingStatus) => {
@@ -722,13 +871,33 @@ export default function PageShopping() {
     finally { setGenerating(false); }
   };
 
+  const renderItemVisual = (item: ShoppingItem) => {
+    const thumbUrl = item.imageUrl && !brokenThumbIds[item._id]
+      ? toCloudinaryThumbUrl(item.imageUrl, 150)
+      : '';
+    if (thumbUrl) {
+      return (
+        <span className="shopping-emoji has-photo" aria-hidden="true">
+          <img
+            src={thumbUrl}
+            alt=""
+            className="shopping-item-thumb"
+            loading="lazy"
+            onError={() => setBrokenThumbIds((prev) => ({ ...prev, [item._id]: true }))}
+          />
+        </span>
+      );
+    }
+    return <span className="shopping-emoji" aria-hidden="true">{item.emoji || '📦'}</span>;
+  };
+
   const renderList = (items: ShoppingItem[], emptyMessage: string) => items.length ? (
     <ul className="task-list shopping-list">
       {items.map((item) => {
         const displayQty = inlineQuantities[item._id] !== undefined ? inlineQuantities[item._id] : (item.quantidade || '1');
         return (
           <li key={item._id} className="shopping-item" data-shopping-item-id={item._id}>
-            <span className="shopping-emoji" aria-hidden="true">{item.emoji || '📦'}</span>
+            {renderItemVisual(item)}
             <span className="task-text">
               <span className="shopping-item-name">{item.item}</span>
               <input
@@ -782,7 +951,7 @@ export default function PageShopping() {
           : String(emCasa);
         return (
           <li key={item._id} className={`shopping-item${emCasa === 0 ? ' is-empty-stock' : ''}`} data-shopping-item-id={item._id}>
-            <span className="shopping-emoji" aria-hidden="true">{item.emoji || '📦'}</span>
+            {renderItemVisual(item)}
             <span className="task-text pantry-task-text">
               <span className="shopping-item-name">{item.item}</span>
               <div className="pantry-qty-controller" role="group" aria-label={`Quantidade em casa de ${item.item}`}>
@@ -837,8 +1006,54 @@ export default function PageShopping() {
   const renderAddForm = (status: ShoppingStatus) => {
     const destination = status === 'carrinho' ? 'carrinho' : 'dispensa';
     const menuOpen = openQtyMenu === status;
+    const itemName = newItems[status].trim();
+    const hasName = itemName.length > 0;
+    const matched = matchedPhotos[status];
+    const previewUrl = draftPhotoUrls[status]
+      ? toCloudinaryThumbUrl(draftPhotoUrls[status], 150)
+      : matched?.thumbUrl || '';
+    const isUploading = uploadingPhotoStatus === status;
+    const alreadyHasPhoto = Boolean(matched || draftPhotoUrls[status]);
+    const photoButtonDisabled = !hasName || isUploading || alreadyHasPhoto;
+    const photoButtonTitle = !hasName
+      ? 'Digite o nome do item primeiro para liberar a foto'
+      : isUploading
+        ? 'Enviando foto...'
+        : alreadyHasPhoto
+          ? `Foto já cadastrada (${matched?.titulo || itemName}) — será usada automaticamente`
+          : 'Tirar ou escolher foto para este item';
+
     return (
       <form ref={status === 'carrinho' ? shoppingListFormRef : undefined} className="shopping-add" onSubmit={(event) => void addItem(event, status)}>
+        <input
+          ref={(el) => {
+            photoInputRefs.current[status] = el;
+          }}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="shopping-photo-file-input"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => void handleItemPhotoSelected(status, event)}
+        />
+        <button
+          type="button"
+          className={`shopping-photo-btn${previewUrl ? ' has-preview' : ''}${isUploading ? ' is-uploading' : ''}`}
+          disabled={photoButtonDisabled}
+          aria-label={photoButtonTitle}
+          title={photoButtonTitle}
+          onClick={() => photoInputRefs.current[status]?.click()}
+        >
+          {previewUrl ? (
+            <img src={previewUrl} alt="" className="shopping-photo-btn-thumb" />
+          ) : (
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          )}
+        </button>
         <input
           aria-label={`Novo item do ${destination}`}
           value={newItems[status]}

@@ -5,6 +5,15 @@ import { getItemEmoji } from '../lib/icons';
 import { notifyAndroid } from '../lib/realtime';
 import { isReceiptImageDataUrl, readReceiptWithAI } from '../lib/receiptAi';
 import {
+  findBestPhotoMatch,
+  getCloudinaryPhotoConfig,
+  isValidCloudinaryImageUrl,
+  listShoppingPhotos,
+  matchShoppingPhoto,
+  toCloudinaryThumbUrl,
+  upsertShoppingPhoto,
+} from '../lib/shoppingPhotos';
+import {
   addShoppingItem,
   generateRecipe,
   consolidateDuplicateShoppingItems,
@@ -33,32 +42,109 @@ function shoppingAuth(req: Request, res: Response, next: NextFunction): void {
 
 function validStatus(value: unknown): value is ShoppingStatus { return value === 'dispensa' || value === 'carrinho'; }
 
+const FLAG_EMOJI_RE = /[\u{1F1E6}-\u{1F1FF}]/u;
+
 function missingEmoji(item: ShoppingItem): boolean {
-  return typeof item.emoji !== 'string' || !item.emoji.trim();
+  if (typeof item.emoji !== 'string' || !item.emoji.trim()) return true;
+  if (FLAG_EMOJI_RE.test(item.emoji)) return true;
+  return false;
 }
 
 async function repairMissingEmojis(): Promise<number> {
   const collection = (await getDb()).collection<ShoppingItem>('shopping');
-  const items = await collection.find({
-    $or: [{ emoji: { $exists: false } }, { emoji: null }, { emoji: '' }],
-  }).toArray();
-  if (!items.length) return 0;
+  const items = await collection.find().toArray();
+  const toFix = items.filter((item) => {
+    if (missingEmoji(item)) return true;
+    const recomputed = getItemEmoji(item.item);
+    return item.emoji === '📦' && recomputed !== '📦';
+  });
+  if (!toFix.length) return 0;
 
-  await collection.bulkWrite(items.map((item) => ({
+  await collection.bulkWrite(toFix.map((item) => ({
     updateOne: {
       filter: { _id: item._id },
       update: { $set: { emoji: getItemEmoji(item.item) } },
     },
   })));
-  return items.length;
+  return toFix.length;
 }
 
 r.use(shoppingAuth);
+
+r.get('/photo-config', (_req, res) => {
+  res.json(getCloudinaryPhotoConfig());
+});
+
+r.get('/photos/match', async (req, res, next) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q || q.length > 200) {
+      res.json({ matched: false, photo: null });
+      return;
+    }
+    const db = await getDb();
+    const matched = await matchShoppingPhoto(db, q);
+    if (!matched) {
+      res.json({ matched: false, photo: null });
+      return;
+    }
+    res.json({
+      matched: true,
+      photo: {
+        titulo: matched.photo.title,
+        canonicalKey: matched.photo.canonicalKey,
+        imageUrl: matched.photo.imageUrl,
+        thumbUrl: matched.thumbUrl,
+        iconKey: matched.photo.iconKey ?? null,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+r.post('/photos', async (req, res, next) => {
+  try {
+    const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
+    const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    const iconKey = typeof req.body?.iconKey === 'string' ? req.body.iconKey.trim() : null;
+
+    if (!titulo || titulo.length > 200) {
+      res.status(400).json({ error: 'titulo_invalido' });
+      return;
+    }
+    if (!isValidCloudinaryImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'image_url_invalida' });
+      return;
+    }
+
+    const db = await getDb();
+    const saved = await upsertShoppingPhoto(db, { titulo, imageUrl, iconKey });
+    if (saved.propagatedCount > 0) {
+      notifyAndroid('RELOAD_SHOPPING');
+    }
+    res.status(201).json({
+      sucesso: true,
+      photo: {
+        titulo: saved.photo.title,
+        canonicalKey: saved.photo.canonicalKey,
+        imageUrl: saved.photo.imageUrl,
+        thumbUrl: saved.thumbUrl,
+        iconKey: saved.photo.iconKey ?? null,
+      },
+      propagatedCount: saved.propagatedCount,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 r.post('/add', async (req, res, next) => {
   const input = req.body?.item;
   const status = req.body?.status ?? 'carrinho';
   const rawQuantidade = req.body?.quantidade;
+  const rawImageUrl = req.body?.imageUrl;
+  const imageUrl = isValidCloudinaryImageUrl(rawImageUrl) ? rawImageUrl.trim() : null;
   const quantidade = rawQuantidade === undefined || rawQuantidade === null || String(rawQuantidade).trim() === ''
     ? '1'
     : String(rawQuantidade).trim();
@@ -67,13 +153,15 @@ r.post('/add', async (req, res, next) => {
     res.status(400).json({ error: 'item, quantidade ou status inválido' }); return;
   }
   try {
-    const item = await addShoppingItem(input.trim(), status, quantidade);
+    const item = await addShoppingItem(input.trim(), status, quantidade, { imageUrl });
     res.status(201).json({
       ...item,
       _id: String(item._id),
       quantidade: item.quantidade || '1',
       quantidadeEmCasa: getQuantidadeEmCasa(item),
       quantidadeNoCarrinho: getQuantidadeNoCarrinho(item),
+      imageUrl: item.imageUrl ?? null,
+      thumbUrl: item.imageUrl ? toCloudinaryThumbUrl(item.imageUrl, 150) : null,
       sucesso: true,
       mensagem: 'Item adicionado',
     });
@@ -85,16 +173,44 @@ r.post('/add', async (req, res, next) => {
 
 r.get('/list', async (_req, res, next) => {
   try {
-    const collection = (await getDb()).collection<ShoppingItem>('shopping');
+    const db = await getDb();
+    const collection = db.collection<ShoppingItem>('shopping');
     await consolidateDuplicateShoppingItems(collection);
-    const items = await collection.find().sort({ criadoEm: -1 }).toArray();
-    const itemsWithoutEmoji = items.filter(missingEmoji);
-    if (itemsWithoutEmoji.length) {
-      await collection.bulkWrite(itemsWithoutEmoji.map((item) => {
+    const [items, photos] = await Promise.all([
+      collection.find().sort({ criadoEm: -1 }).toArray(),
+      listShoppingPhotos(db),
+    ]);
+    const itemsToRepair = items.filter((item) => {
+      if (missingEmoji(item)) return true;
+      const recomputed = getItemEmoji(item.item);
+      return item.emoji === '📦' && recomputed !== '📦';
+    });
+    if (itemsToRepair.length) {
+      await collection.bulkWrite(itemsToRepair.map((item) => {
         const emoji = getItemEmoji(item.item);
         item.emoji = emoji;
         return { updateOne: { filter: { _id: item._id }, update: { $set: { emoji } } } };
       }));
+    }
+
+    if (photos.length > 0) {
+      const photoUpdates: Array<{ updateOne: { filter: { _id: ObjectId }; update: { $set: { imageUrl: string } } } }> = [];
+      for (const item of items) {
+        if (item.imageUrl) continue;
+        const matched = findBestPhotoMatch(item.item, photos);
+        if (matched && item._id) {
+          item.imageUrl = matched.photo.imageUrl;
+          photoUpdates.push({
+            updateOne: {
+              filter: { _id: item._id },
+              update: { $set: { imageUrl: matched.photo.imageUrl } },
+            },
+          });
+        }
+      }
+      if (photoUpdates.length > 0) {
+        await collection.bulkWrite(photoUpdates);
+      }
     }
 
     const dispensa = items
