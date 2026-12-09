@@ -1270,14 +1270,16 @@
 
 .shopping-photo-editor-swipe-wrap {
   position: relative;
+  flex: none;
   border-radius: 12px;
   overflow: hidden;
 }
 
 .shopping-photo-editor-swipe-bg {
   position: absolute;
-  inset: 0;
-  background: rgba(220, 38, 38, 0.82);
+  inset: 1px;
+  border-radius: 11px;
+  background: rgba(220, 38, 38, 0.85);
   color: #fff;
   display: flex;
   align-items: center;
