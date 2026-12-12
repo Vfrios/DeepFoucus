@@ -162,7 +162,6 @@ export default function PageFinance() {
     ultimosDigitos: '',
     diaFechamento: '10',
     diaVencimento: '17',
-    limite: '',
     responsavel: 'Vitor',
     cor: '#ff6b00',
   });
@@ -468,7 +467,6 @@ export default function PageFinance() {
             ultimosDigitos: card.ultimosDigitos || '',
             diaFechamento: String(card.diaFechamento),
             diaVencimento: String(card.diaVencimento),
-            limite: card.limite ? String(card.limite).replace('.', ',') : '',
             responsavel: card.responsavel || 'Vitor',
             cor: card.cor || '#ff6b00',
           }
@@ -478,7 +476,6 @@ export default function PageFinance() {
             ultimosDigitos: '',
             diaFechamento: '10',
             diaVencimento: '17',
-            limite: '',
             responsavel: 'Vitor',
             cor: '#ff6b00',
           }
@@ -497,7 +494,6 @@ export default function PageFinance() {
         ultimosDigitos: cardForm.ultimosDigitos.replace(/\D/g, '').slice(0, 4),
         diaFechamento: Number(cardForm.diaFechamento),
         diaVencimento: Number(cardForm.diaVencimento),
-        limite: cardForm.limite.trim() || '',
         responsavel: cardForm.responsavel,
         cor: cardForm.cor,
       };
@@ -714,7 +710,6 @@ export default function PageFinance() {
               <div className="finance-cards-grid">
                 {cards.map((card) => {
                   const spent = cardTotals.get(card._id) ?? 0;
-                  const pct = card.limite && card.limite > 0 ? Math.min(100, (spent / card.limite) * 100) : 0;
                   const isSelected = cardFilter === card._id;
                   return (
                     <article
@@ -729,7 +724,7 @@ export default function PageFinance() {
                           <span className="finance-card-meta">
                             {card.bandeira || 'Cartão'}
                             {card.ultimosDigitos ? ` · •••• ${card.ultimosDigitos}` : ''}
-                            {card.responsavel ? ` · ${card.responsavel}` : ''}
+                            {card.responsavel ? ` · ${labelResponsible(card.responsavel)}` : ''}
                           </span>
                         </div>
                         <div className="finance-row-actions" onClick={(e) => e.stopPropagation()}>
@@ -763,18 +758,7 @@ export default function PageFinance() {
                       </div>
                       <div className="finance-credit-card-footer">
                         <strong className="finance-numeric">{currency.format(spent)}</strong>
-                        {card.limite ? (
-                          <span className="finance-card-meta">de {currency.format(card.limite)}</span>
-                        ) : null}
                       </div>
-                      {card.limite ? (
-                        <div className="finance-card-limit-track">
-                          <div
-                            className="finance-card-limit-bar"
-                            style={{ width: `${pct}%`, backgroundColor: card.cor || '#ff6b00' }}
-                          />
-                        </div>
-                      ) : null}
                     </article>
                   );
                 })}
@@ -1172,39 +1156,30 @@ export default function PageFinance() {
             </div>
 
             <div className="finance-form-row">
-              <label className="field">
-                <span>Limite (opcional)</span>
-                <input
-                  inputMode="decimal"
-                  placeholder="5000,00"
-                  value={cardForm.limite}
-                  onChange={(e) => setCardForm((f) => ({ ...f, limite: e.target.value }))}
-                />
-              </label>
+              <div className="field">
+                <span>Cor do cartão</span>
+                <div className="finance-color-picker">
+                  {CARD_COLORS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      className={`finance-color-dot${cardForm.cor === color ? ' is-active' : ''}`}
+                      style={{ backgroundColor: color }}
+                      aria-label={`Cor ${color}`}
+                      onClick={() => setCardForm((f) => ({ ...f, cor: color }))}
+                    />
+                  ))}
+                </div>
+              </div>
               <label className="field">
                 <span>Responsável</span>
                 <select value={cardForm.responsavel} onChange={(e) => setCardForm((f) => ({ ...f, responsavel: e.target.value }))}>
-                  <option>Vitor</option>
-                  <option>Sophia</option>
-                  <option>Compartilhado</option>
+                  <option value="Vitor">Eu (Vitor)</option>
+                  <option value="Sophia">Bebeco</option>
+                  <option value="Mãe">Mãe</option>
+                  <option value="Compartilhado">Compartilhado</option>
                 </select>
               </label>
-            </div>
-
-            <div className="field">
-              <span>Cor</span>
-              <div className="finance-color-picker">
-                {CARD_COLORS.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    className={`finance-color-dot${cardForm.cor === color ? ' is-active' : ''}`}
-                    style={{ backgroundColor: color }}
-                    aria-label={`Cor ${color}`}
-                    onClick={() => setCardForm((f) => ({ ...f, cor: color }))}
-                  />
-                ))}
-              </div>
             </div>
 
             <footer className="modal-foot">
