@@ -11,14 +11,36 @@ interface Expense {
   responsavel: string;
   categoria: string;
   origem: string;
+  cartaoId?: string;
+  cartaoNome?: string;
+  faturaMes?: string;
+  parcelaGrupoId?: string;
+  parcelaAtual?: number;
+  parcelaTotal?: number;
+  valorTotalCompra?: number;
+}
+
+interface CreditCard {
+  _id: string;
+  nome: string;
+  bandeira: string;
+  ultimosDigitos: string;
+  diaFechamento: number;
+  diaVencimento: number;
+  limite?: number;
+  responsavel: string;
+  cor: string;
+  ativo: boolean;
 }
 
 interface FinancePayload {
+  mes: string;
   gastos: Expense[];
   resumo: {
     totalGeral: number;
     porResponsavel: Record<string, number>;
     porCategoria: Record<string, number>;
+    porCartao?: Record<string, number>;
   };
 }
 
@@ -27,6 +49,18 @@ interface CategorySuggestion {
   confianca: number;
   existente: boolean;
   categoriaId?: string;
+}
+
+interface ItauPreview {
+  valor: number | null;
+  estabelecimento: string;
+  ultimosDigitos?: string;
+  parcelas: number;
+  valorEhParcela: boolean;
+  data: string;
+  faturaMes: string;
+  tipo: string;
+  cartao: { _id: string; nome: string; ultimosDigitos: string } | null;
 }
 
 type ExpenseFilter = 'all' | 'vitor' | 'sophia';
@@ -43,17 +77,73 @@ const dateTime = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo',
 });
 
+function currentYearMonth(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  return `${y}-${m}`;
+}
+
+function shiftYearMonth(ym: string, delta: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const total = y * 12 + (m - 1) + delta;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return `${ny}-${String(nm).padStart(2, '0')}`;
+}
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1, 15));
+  const label = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function toLocalDateInput(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${day}`;
+}
+
+const CARD_COLORS = ['#ff6b00', '#7c3aed', '#0ea5e9', '#10b981', '#e11d48', '#f59e0b', '#334155'];
+
 export default function PageFinance() {
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => currentYearMonth());
   const [payload, setPayload] = useState<FinancePayload | null>(null);
+  const [cards, setCards] = useState<CreditCard[]>([]);
   const [filter, setFilter] = useState<ExpenseFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [cardFilter, setCardFilter] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [deletingId, setDeletingId] = useState('');
+
+  // Modal de Gasto
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
-  const [expenseForm, setExpenseForm] = useState({ valor: '', estabelecimento: '', categoria: 'Outros', responsavel: 'Vitor' });
+  const [expenseForm, setExpenseForm] = useState({
+    valor: '',
+    estabelecimento: '',
+    categoria: 'Outros',
+    responsavel: 'Vitor',
+    cartaoId: '',
+    data: toLocalDateInput(),
+    parcelas: '1',
+    valorTipo: 'total' as 'total' | 'parcela',
+  });
   const [savingExpense, setSavingExpense] = useState(false);
   const [categorySuggestion, setCategorySuggestion] = useState<CategorySuggestion | null>(null);
   const [categoryLoading, setCategoryLoading] = useState(false);
@@ -62,17 +152,44 @@ export default function PageFinance() {
   const categoryTouchedRef = useRef(false);
   const categoryRequestId = useRef(0);
 
+  // Modal de Cartão (CR)
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
+  const [cardForm, setCardForm] = useState({
+    nome: '',
+    bandeira: 'Visa',
+    ultimosDigitos: '',
+    diaFechamento: '10',
+    diaVencimento: '17',
+    limite: '',
+    responsavel: 'Vitor',
+    cor: '#ff6b00',
+  });
+  const [savingCard, setSavingCard] = useState(false);
+
+  // Modal Itaú iOS
+  const [itauModalOpen, setItauModalOpen] = useState(false);
+  const [itauMessage, setItauMessage] = useState('');
+  const [itauPreview, setItauPreview] = useState<ItauPreview | null>(null);
+  const [itauLoading, setItauLoading] = useState(false);
+  const [itauFeedback, setItauFeedback] = useState('');
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      setPayload(await api<FinancePayload>('/finance'));
+      const [financeRes, cardsRes] = await Promise.all([
+        api<FinancePayload>(`/finance?mes=${encodeURIComponent(selectedMonth)}`),
+        api<{ cartoes: CreditCard[] }>('/finance/cards'),
+      ]);
+      setPayload(financeRes);
+      setCards(cardsRes.cartoes ?? []);
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Não foi possível carregar as finanças.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedMonth]);
 
   useEffect(() => {
     void loadData();
@@ -130,9 +247,10 @@ export default function PageFinance() {
     return payload.gastos.filter((expense) => {
       const matchesOrigin = filter === 'all' || expense.origem === origins[filter];
       const matchesCategory = !categoryFilter || expense.categoria === categoryFilter;
-      return matchesOrigin && matchesCategory;
+      const matchesCard = !cardFilter || expense.cartaoId === cardFilter;
+      return matchesOrigin && matchesCategory && matchesCard;
     });
-  }, [categoryFilter, filter, payload]);
+  }, [cardFilter, categoryFilter, filter, payload]);
 
   const totals = useMemo(() => {
     const result = { all: 0, vitor: 0, sophia: 0 };
@@ -147,6 +265,15 @@ export default function PageFinance() {
       sophia: Number(result.sophia.toFixed(2)),
     };
   }, [expenses]);
+
+  const cardTotals = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const expense of payload?.gastos ?? []) {
+      if (!expense.cartaoId) continue;
+      map.set(expense.cartaoId, Number(((map.get(expense.cartaoId) ?? 0) + expense.valor).toFixed(2)));
+    }
+    return map;
+  }, [payload]);
 
   const categories = useMemo(() => {
     const totalsByCategory = new Map<string, number>();
@@ -166,11 +293,23 @@ export default function PageFinance() {
       }));
   }, [expenses]);
 
+  const installmentPreview = useMemo(() => {
+    const parcelas = Number(expenseForm.parcelas);
+    const cleaned = expenseForm.valor.replace(/\./g, '').replace(',', '.');
+    const num = Number(cleaned);
+    if (!Number.isFinite(num) || num <= 0 || !Number.isInteger(parcelas) || parcelas <= 1) return null;
+    if (expenseForm.valorTipo === 'parcela') {
+      return `${parcelas}x de ${currency.format(num)} · Total ${currency.format(num * parcelas)}`;
+    }
+    return `${parcelas}x de ${currency.format(num / parcelas)} · Total ${currency.format(num)}`;
+  }, [expenseForm.parcelas, expenseForm.valor, expenseForm.valorTipo]);
+
   const exportSpreadsheet = async () => {
     setExporting(true);
     setError('');
     try {
       const params = new URLSearchParams();
+      params.set('mes', selectedMonth);
       if (filter !== 'all') params.set('origem', origins[filter]);
       if (categoryFilter) params.set('categoria', categoryFilter);
       const query = params.size > 0 ? `?${params.toString()}` : '';
@@ -186,7 +325,7 @@ export default function PageFinance() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'financeiro.xlsx';
+      link.download = `financeiro-${selectedMonth}.xlsx`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -197,14 +336,27 @@ export default function PageFinance() {
   };
 
   const deleteExpense = async (expense: Expense) => {
-    if (!window.confirm(`Excluir o gasto de ${expense.estabelecimento}?`)) return;
+    let deleteGroup = false;
+    if (expense.parcelaGrupoId && expense.parcelaTotal && expense.parcelaTotal > 1) {
+      const ok = window.confirm(
+        `Este gasto é a parcela ${expense.parcelaAtual}/${expense.parcelaTotal} de ${expense.estabelecimento}.\n\nClique em OK para excluir TODAS as ${expense.parcelaTotal} parcelas, ou Cancelar para escolher excluir só esta.`
+      );
+      if (ok) {
+        deleteGroup = true;
+      } else {
+        const onlyOne = window.confirm(`Excluir apenas a parcela ${expense.parcelaAtual}/${expense.parcelaTotal}?`);
+        if (!onlyOne) return;
+      }
+    } else if (!window.confirm(`Excluir o gasto de ${expense.estabelecimento}?`)) {
+      return;
+    }
+
     setDeletingId(expense._id);
     setError('');
     try {
-      await api<void>(`/finance/${encodeURIComponent(expense._id)}`, { method: 'DELETE' });
-      setPayload((current) => current
-        ? { ...current, gastos: current.gastos.filter((item) => item._id !== expense._id) }
-        : current);
+      const qs = deleteGroup ? '?escopo=grupo' : '';
+      await api<void>(`/finance/${encodeURIComponent(expense._id)}${qs}`, { method: 'DELETE' });
+      await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Não foi possível excluir o gasto.');
     } finally {
@@ -218,15 +370,39 @@ export default function PageFinance() {
     setCategoryTouched(false);
     setCategorySuggestion(null);
     setSuggestionConfirmed(false);
-    setExpenseForm(expense ? { valor: String(expense.valor).replace('.', ','), estabelecimento: expense.estabelecimento, categoria: expense.categoria, responsavel: expense.responsavel } : { valor: '', estabelecimento: '', categoria: 'Outros', responsavel: 'Vitor' });
+    setExpenseForm(
+      expense
+        ? {
+            valor: String(expense.valor).replace('.', ','),
+            estabelecimento: expense.estabelecimento,
+            categoria: expense.categoria,
+            responsavel: expense.responsavel,
+            cartaoId: expense.cartaoId || '',
+            data: toLocalDateInput(expense.data),
+            parcelas: String(expense.parcelaTotal || 1),
+            valorTipo: 'total',
+          }
+        : {
+            valor: '',
+            estabelecimento: '',
+            categoria: 'Outros',
+            responsavel: 'Vitor',
+            cartaoId: cards[0]?._id || '',
+            data: toLocalDateInput(),
+            parcelas: '1',
+            valorTipo: 'total',
+          }
+    );
     setExpenseModalOpen(true);
   };
+
   const changeCategory = (categoria: string) => {
     categoryTouchedRef.current = true;
     setCategoryTouched(true);
     setSuggestionConfirmed(false);
     setExpenseForm((form) => ({ ...form, categoria }));
   };
+
   const useCategorySuggestion = () => {
     if (!categorySuggestion) return;
     categoryTouchedRef.current = false;
@@ -234,19 +410,165 @@ export default function PageFinance() {
     setExpenseForm((form) => ({ ...form, categoria: categorySuggestion.categoria }));
     setSuggestionConfirmed(true);
   };
+
   const saveExpense = async (event: FormEvent) => {
     event.preventDefault();
-    setSavingExpense(true); setError('');
+    setSavingExpense(true);
+    setError('');
     try {
-      const body = { ...expenseForm, data: editingExpense?.data || new Date().toISOString(), local: editingExpense?.local || '', origem: editingExpense?.origem || (expenseForm.responsavel.toLocaleLowerCase('pt-BR') === 'sophia' ? origins.sophia : origins.vitor) };
-      if (editingExpense) await api<Expense>(`/finance/${editingExpense._id}`, { method: 'PATCH', body: JSON.stringify(body) });
-      else await api('/finance/add', {
+      const isoDate = editingExpense
+        ? editingExpense.data
+        : `${expenseForm.data}T12:00:00-03:00`;
+      const body = {
+        valor: expenseForm.valor,
+        estabelecimento: expenseForm.estabelecimento,
+        categoria: expenseForm.categoria,
+        responsavel: expenseForm.responsavel,
+        cartaoId: expenseForm.cartaoId || '',
+        data: isoDate,
+        local: editingExpense?.local || '',
+        origem:
+          editingExpense?.origem ||
+          (expenseForm.responsavel.toLocaleLowerCase('pt-BR') === 'sophia' ? origins.sophia : origins.vitor),
+      };
+
+      if (editingExpense) {
+        await api<Expense>(`/finance/${editingExpense._id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        });
+      } else {
+        await api('/finance/add', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...body,
+            parcelas: Number(expenseForm.parcelas) || 1,
+            valorTipo: expenseForm.valorTipo,
+            categoriaFinal: true,
+          }),
+        });
+      }
+      setExpenseModalOpen(false);
+      await loadData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o gasto.');
+    } finally {
+      setSavingExpense(false);
+    }
+  };
+
+  // CRUD de Cartões (CR)
+  const openCardModal = (card?: CreditCard) => {
+    setEditingCard(card || null);
+    setCardForm(
+      card
+        ? {
+            nome: card.nome,
+            bandeira: card.bandeira || 'Visa',
+            ultimosDigitos: card.ultimosDigitos || '',
+            diaFechamento: String(card.diaFechamento),
+            diaVencimento: String(card.diaVencimento),
+            limite: card.limite ? String(card.limite).replace('.', ',') : '',
+            responsavel: card.responsavel || 'Vitor',
+            cor: card.cor || '#ff6b00',
+          }
+        : {
+            nome: '',
+            bandeira: 'Visa',
+            ultimosDigitos: '',
+            diaFechamento: '10',
+            diaVencimento: '17',
+            limite: '',
+            responsavel: 'Vitor',
+            cor: '#ff6b00',
+          }
+    );
+    setCardModalOpen(true);
+  };
+
+  const saveCard = async (event: FormEvent) => {
+    event.preventDefault();
+    setSavingCard(true);
+    setError('');
+    try {
+      const payloadCard = {
+        nome: cardForm.nome.trim(),
+        bandeira: cardForm.bandeira.trim(),
+        ultimosDigitos: cardForm.ultimosDigitos.replace(/\D/g, '').slice(0, 4),
+        diaFechamento: Number(cardForm.diaFechamento),
+        diaVencimento: Number(cardForm.diaVencimento),
+        limite: cardForm.limite.trim() || '',
+        responsavel: cardForm.responsavel,
+        cor: cardForm.cor,
+      };
+      if (editingCard) {
+        await api<CreditCard>(`/finance/cards/${editingCard._id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payloadCard),
+        });
+      } else {
+        await api<CreditCard>('/finance/cards', {
+          method: 'POST',
+          body: JSON.stringify(payloadCard),
+        });
+      }
+      setCardModalOpen(false);
+      await loadData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o cartão.');
+    } finally {
+      setSavingCard(false);
+    }
+  };
+
+  const deleteCard = async (card: CreditCard) => {
+    if (!window.confirm(`Excluir o cartão "${card.nome}"? Os gastos já registrados serão mantidos.`)) return;
+    setError('');
+    try {
+      await api<void>(`/finance/cards/${encodeURIComponent(card._id)}`, { method: 'DELETE' });
+      if (cardFilter === card._id) setCardFilter('');
+      await loadData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível excluir o cartão.');
+    }
+  };
+
+  // Itaú iOS preview / ingestão manual
+  const previewItau = async () => {
+    if (!itauMessage.trim()) return;
+    setItauLoading(true);
+    setItauFeedback('');
+    try {
+      const res = await api<ItauPreview>('/finance/itau/preview', {
         method: 'POST',
-        body: JSON.stringify({ ...body, categoriaFinal: true }),
+        body: JSON.stringify({ mensagem: itauMessage }),
       });
-      setExpenseModalOpen(false); await loadData();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o gasto.'); }
-    finally { setSavingExpense(false); }
+      setItauPreview(res);
+    } catch (cause) {
+      setItauFeedback(cause instanceof Error ? cause.message : 'Falha ao analisar mensagem.');
+    } finally {
+      setItauLoading(false);
+    }
+  };
+
+  const importItauMessage = async () => {
+    if (!itauMessage.trim()) return;
+    setItauLoading(true);
+    setItauFeedback('');
+    try {
+      const res = await api<{ message: string; duplicado?: boolean }>('/finance/itau', {
+        method: 'POST',
+        body: JSON.stringify({ mensagem: itauMessage }),
+      });
+      setItauFeedback(res.message);
+      setItauMessage('');
+      setItauPreview(null);
+      await loadData();
+    } catch (cause) {
+      setItauFeedback(cause instanceof Error ? cause.message : 'Não foi possível registrar a mensagem.');
+    } finally {
+      setItauLoading(false);
+    }
   };
 
   const renderCategoryTag = (category: string) => {
@@ -281,14 +603,55 @@ export default function PageFinance() {
       </svg>
     </button>
   );
-  const renderActions = (expense: Expense) => <div className="finance-row-actions"><button className="finance-delete" type="button" aria-label={`Editar gasto de ${expense.estabelecimento}`} title="Editar gasto" onClick={() => openExpenseModal(expense)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20ZM14 7l3 3" /></svg></button>{renderDeleteButton(expense)}</div>;
+
+  const renderActions = (expense: Expense) => (
+    <div className="finance-row-actions">
+      <button
+        className="finance-delete"
+        type="button"
+        aria-label={`Editar gasto de ${expense.estabelecimento}`}
+        title="Editar gasto"
+        onClick={() => openExpenseModal(expense)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20ZM14 7l3 3" />
+        </svg>
+      </button>
+      {renderDeleteButton(expense)}
+    </div>
+  );
 
   return (
     <main className="finance-page">
       <header className="finance-header">
-        <h2 className="page-title">Finanças do mês</h2>
+        <div className="finance-header-left">
+          <h2 className="page-title">Finanças</h2>
+          <div className="finance-month-nav" aria-label="Navegar por mês de fatura">
+            <button
+              className="btn ghost finance-month-btn"
+              type="button"
+              aria-label="Mês anterior"
+              onClick={() => setSelectedMonth((m) => shiftYearMonth(m, -1))}
+            >
+              ‹
+            </button>
+            <strong className="finance-month-label">{formatMonthLabel(selectedMonth)}</strong>
+            <button
+              className="btn ghost finance-month-btn"
+              type="button"
+              aria-label="Próximo mês"
+              onClick={() => setSelectedMonth((m) => shiftYearMonth(m, 1))}
+            >
+              ›
+            </button>
+          </div>
+        </div>
         <div className="row finance-actions">
           <button className="btn" type="button" onClick={() => openExpenseModal()}>Novo Gasto</button>
+          <button className="btn ghost" type="button" onClick={() => openCardModal()}>Novo Cartão</button>
+          <button className="btn ghost" type="button" onClick={() => { setItauFeedback(''); setItauModalOpen(true); }}>
+            Itaú iOS
+          </button>
           <button
             className="btn ghost finance-refresh"
             type="button"
@@ -317,7 +680,7 @@ export default function PageFinance() {
         <>
           <section className="finance-summary" aria-label="Resumo mensal">
             <div className="finance-total finance-total-primary">
-              <span>Total Geral</span>
+              <span>Total da Fatura / Mês</span>
               <strong className="finance-numeric">{currency.format(totals.all)}</strong>
             </div>
             <div className="finance-total">
@@ -328,6 +691,89 @@ export default function PageFinance() {
               <span>Sophia</span>
               <strong className="finance-numeric">{currency.format(totals.sophia)}</strong>
             </div>
+          </section>
+
+          <section className="finance-section" aria-labelledby="finance-cards-title">
+            <div className="finance-section-head">
+              <h3 id="finance-cards-title">Cartões de Crédito (CR)</h3>
+              {cardFilter && (
+                <button className="btn ghost" type="button" onClick={() => setCardFilter('')}>
+                  Limpar filtro de cartão
+                </button>
+              )}
+            </div>
+            {cards.length === 0 ? (
+              <p className="muted">Nenhum cartão cadastrado ainda. Cadastre seus cartões com dia de fechamento e vencimento para organizar faturas e parcelamentos.</p>
+            ) : (
+              <div className="finance-cards-grid">
+                {cards.map((card) => {
+                  const spent = cardTotals.get(card._id) ?? 0;
+                  const pct = card.limite && card.limite > 0 ? Math.min(100, (spent / card.limite) * 100) : 0;
+                  const isSelected = cardFilter === card._id;
+                  return (
+                    <article
+                      key={card._id}
+                      className={`finance-credit-card${isSelected ? ' is-selected' : ''}`}
+                      style={{ borderTopColor: card.cor || '#ff6b00' }}
+                      onClick={() => setCardFilter((curr) => (curr === card._id ? '' : card._id))}
+                    >
+                      <div className="finance-credit-card-top">
+                        <div>
+                          <strong>{card.nome}</strong>
+                          <span className="finance-card-meta">
+                            {card.bandeira || 'Cartão'}
+                            {card.ultimosDigitos ? ` · •••• ${card.ultimosDigitos}` : ''}
+                            {card.responsavel ? ` · ${card.responsavel}` : ''}
+                          </span>
+                        </div>
+                        <div className="finance-row-actions" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            className="finance-delete"
+                            type="button"
+                            title="Editar cartão"
+                            aria-label={`Editar cartão ${card.nome}`}
+                            onClick={() => openCardModal(card)}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20ZM14 7l3 3" />
+                            </svg>
+                          </button>
+                          <button
+                            className="finance-delete"
+                            type="button"
+                            title="Excluir cartão"
+                            aria-label={`Excluir cartão ${card.nome}`}
+                            onClick={() => void deleteCard(card)}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M4 7h16M10 11v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="finance-credit-card-dates">
+                        <span>Fecha dia <strong>{String(card.diaFechamento).padStart(2, '0')}</strong></span>
+                        <span>Vence dia <strong>{String(card.diaVencimento).padStart(2, '0')}</strong></span>
+                      </div>
+                      <div className="finance-credit-card-footer">
+                        <strong className="finance-numeric">{currency.format(spent)}</strong>
+                        {card.limite ? (
+                          <span className="finance-card-meta">de {currency.format(card.limite)}</span>
+                        ) : null}
+                      </div>
+                      {card.limite ? (
+                        <div className="finance-card-limit-track">
+                          <div
+                            className="finance-card-limit-bar"
+                            style={{ width: `${pct}%`, backgroundColor: card.cor || '#ff6b00' }}
+                          />
+                        </div>
+                      ) : null}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </section>
 
           <section className="finance-section" aria-labelledby="finance-category-title">
@@ -350,7 +796,7 @@ export default function PageFinance() {
           </section>
 
           <section className="finance-section" aria-labelledby="finance-expenses-title">
-            <h3 id="finance-expenses-title">Últimos gastos</h3>
+            <h3 id="finance-expenses-title">Gastos de {formatMonthLabel(selectedMonth)}</h3>
             <div className="finance-toolbar" aria-label="Filtros de gastos">
               <label className="finance-select">
                 <span>Origem</span>
@@ -373,55 +819,76 @@ export default function PageFinance() {
                   {categoryOptions.map((category) => <option value={category} key={category}>{category}</option>)}
                 </select>
               </label>
+              {cards.length > 0 && (
+                <label className="finance-select">
+                  <span>Cartão</span>
+                  <select value={cardFilter} onChange={(event) => setCardFilter(event.currentTarget.value)}>
+                    <option value="">Todos</option>
+                    {cards.map((c) => <option value={c._id} key={c._id}>{c.nome}</option>)}
+                  </select>
+                </label>
+              )}
             </div>
             {expenses.length === 0 ? (
               <p className="muted">Nenhum gasto registrado para este filtro.</p>
             ) : (
               <>
                 <div className="finance-table-wrap">
-                <table className="finance-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Data</th>
-                      <th scope="col">Estabelecimento</th>
-                      <th scope="col">Categoria</th>
-                      <th scope="col">Origem</th>
-                      <th scope="col" className="finance-value-column">Valor</th>
-                      <th scope="col" className="finance-action-column">
-                        <span className="finance-visually-hidden">Ações</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {expenses.map((expense) => {
-                      const originLabel = expense.origem === origins.vitor
-                        ? 'Vitor'
-                        : expense.origem === origins.sophia
-                          ? 'Sophia'
-                          : expense.origem || 'Outro';
-                      return (
-                        <tr key={expense._id}>
-                          <td data-label="Data" className="finance-numeric">{dateTime.format(new Date(expense.data))}</td>
-                          <td data-label="Estabelecimento" className="finance-establishment">
-                            {expense.estabelecimento}
-                          </td>
-                          <td data-label="Categoria">
-                            {renderCategoryTag(expense.categoria)}
-                          </td>
-                          <td data-label="Origem">
-                            <span className={`finance-origin-badge${originLabel === 'Sophia' ? ' is-sophia' : ''}`}>
-                              {originLabel}
-                            </span>
-                          </td>
-                          <td data-label="Valor" className="finance-value-column finance-numeric">
-                            {currency.format(expense.valor)}
-                          </td>
-                          <td className="finance-action-column">{renderActions(expense)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                  <table className="finance-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Data</th>
+                        <th scope="col">Estabelecimento</th>
+                        <th scope="col">Categoria</th>
+                        <th scope="col">Origem</th>
+                        <th scope="col" className="finance-value-column">Valor</th>
+                        <th scope="col" className="finance-action-column">
+                          <span className="finance-visually-hidden">Ações</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {expenses.map((expense) => {
+                        const originLabel = expense.origem === origins.vitor
+                          ? 'Vitor'
+                          : expense.origem === origins.sophia
+                            ? 'Sophia'
+                            : expense.origem || 'Outro';
+                        return (
+                          <tr key={expense._id}>
+                            <td data-label="Data" className="finance-numeric">{dateTime.format(new Date(expense.data))}</td>
+                            <td data-label="Estabelecimento" className="finance-establishment">
+                              <div className="finance-est-wrap">
+                                <span>{expense.estabelecimento}</span>
+                                <div className="finance-badges-inline">
+                                  {expense.parcelaTotal && expense.parcelaTotal > 1 && (
+                                    <span className="finance-installment-badge">
+                                      {expense.parcelaAtual}/{expense.parcelaTotal}
+                                    </span>
+                                  )}
+                                  {expense.cartaoNome && (
+                                    <span className="finance-card-badge">{expense.cartaoNome}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td data-label="Categoria">
+                              {renderCategoryTag(expense.categoria)}
+                            </td>
+                            <td data-label="Origem">
+                              <span className={`finance-origin-badge${originLabel === 'Sophia' ? ' is-sophia' : ''}`}>
+                                {originLabel}
+                              </span>
+                            </td>
+                            <td data-label="Valor" className="finance-value-column finance-numeric">
+                              {currency.format(expense.valor)}
+                            </td>
+                            <td className="finance-action-column">{renderActions(expense)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
                 <div className="finance-mobile-list">
                   {expenses.map((expense) => (
@@ -430,6 +897,16 @@ export default function PageFinance() {
                         <div>
                           <span className="finance-mobile-date finance-numeric">{dateTime.format(new Date(expense.data))}</span>
                           <strong className="finance-mobile-establishment">{expense.estabelecimento}</strong>
+                          <div className="finance-badges-inline">
+                            {expense.parcelaTotal && expense.parcelaTotal > 1 && (
+                              <span className="finance-installment-badge">
+                                {expense.parcelaAtual}/{expense.parcelaTotal}
+                              </span>
+                            )}
+                            {expense.cartaoNome && (
+                              <span className="finance-card-badge">{expense.cartaoNome}</span>
+                            )}
+                          </div>
                         </div>
                         {renderActions(expense)}
                       </div>
@@ -452,7 +929,350 @@ export default function PageFinance() {
           </section>
         </>
       )}
-      {expenseModalOpen && <div className="modal-backdrop" role="dialog" aria-modal="true" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingExpense) setExpenseModalOpen(false); }}><form className="modal finance-expense-modal" onSubmit={saveExpense}><header className="modal-head"><h3>{editingExpense ? 'Editar gasto' : 'Novo gasto'}</h3><button className="modal-close" type="button" aria-label="Fechar" onClick={() => setExpenseModalOpen(false)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button></header><label className="field"><span>Valor</span><input inputMode="decimal" value={expenseForm.valor} required placeholder="0,00" onChange={(event) => setExpenseForm((form) => ({ ...form, valor: event.target.value }))} /></label><label className="field"><span>Estabelecimento</span><input value={expenseForm.estabelecimento} required maxLength={200} onChange={(event) => setExpenseForm((form) => ({ ...form, estabelecimento: event.target.value }))} /></label><label className="field"><span>Categoria</span><input value={expenseForm.categoria} required maxLength={80} onChange={(event) => changeCategory(event.target.value)} /></label>{!editingExpense && <div className="finance-category-suggestion" aria-live="polite">{categoryLoading ? <span className="finance-category-loading"><span className="finance-category-spinner" aria-hidden="true" /> Categorizando…</span> : categorySuggestion && <><span className={categorySuggestion.confianca === 0 ? 'finance-category-fallback' : 'finance-category-chip'}>{categorySuggestion.confianca === 0 ? 'IA indisponível · Outros' : 'Sugerido pela IA'}</span><button className="finance-category-confirm" type="button" disabled={suggestionConfirmed} onClick={useCategorySuggestion}>{categoryTouched ? 'Usar sugestão' : suggestionConfirmed ? 'Confirmado' : 'Confirmar'}</button></>}</div>}<label className="field"><span>Responsável</span><select value={expenseForm.responsavel} onChange={(event) => setExpenseForm((form) => ({ ...form, responsavel: event.target.value }))}><option>Vitor</option><option>Sophia</option></select></label><footer className="modal-foot"><button className="btn ghost" type="button" onClick={() => setExpenseModalOpen(false)}>Cancelar</button><button className="btn" type="submit" disabled={savingExpense}>{savingExpense ? 'Salvando…' : 'Salvar'}</button></footer></form></div>}
+
+      {/* MODAL: NOVO / EDITAR GASTO (COM PARCELAMENTO E CARTÃO) */}
+      {expenseModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingExpense) setExpenseModalOpen(false);
+          }}
+        >
+          <form className="modal finance-expense-modal" onSubmit={saveExpense}>
+            <header className="modal-head">
+              <h3>{editingExpense ? 'Editar gasto' : 'Novo gasto'}</h3>
+              <button className="modal-close" type="button" aria-label="Fechar" onClick={() => setExpenseModalOpen(false)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              </button>
+            </header>
+
+            <div className="finance-form-row">
+              <label className="field">
+                <span>Valor</span>
+                <input
+                  inputMode="decimal"
+                  value={expenseForm.valor}
+                  required
+                  placeholder="0,00"
+                  onChange={(event) => setExpenseForm((form) => ({ ...form, valor: event.target.value }))}
+                />
+              </label>
+              {!editingExpense && (
+                <label className="field">
+                  <span>Data</span>
+                  <input
+                    type="date"
+                    value={expenseForm.data}
+                    required
+                    onChange={(event) => setExpenseForm((form) => ({ ...form, data: event.target.value }))}
+                  />
+                </label>
+              )}
+            </div>
+
+            <label className="field">
+              <span>Estabelecimento</span>
+              <input
+                value={expenseForm.estabelecimento}
+                required
+                maxLength={200}
+                onChange={(event) => setExpenseForm((form) => ({ ...form, estabelecimento: event.target.value }))}
+              />
+            </label>
+
+            <label className="field">
+              <span>Categoria</span>
+              <input
+                value={expenseForm.categoria}
+                required
+                maxLength={80}
+                onChange={(event) => changeCategory(event.target.value)}
+              />
+            </label>
+
+            {!editingExpense && (
+              <div className="finance-category-suggestion" aria-live="polite">
+                {categoryLoading ? (
+                  <span className="finance-category-loading">
+                    <span className="finance-category-spinner" aria-hidden="true" /> Categorizando…
+                  </span>
+                ) : categorySuggestion && (
+                  <>
+                    <span className={categorySuggestion.confianca === 0 ? 'finance-category-fallback' : 'finance-category-chip'}>
+                      {categorySuggestion.confianca === 0 ? 'IA indisponível · Outros' : 'Sugerido pela IA'}
+                    </span>
+                    <button
+                      className="finance-category-confirm"
+                      type="button"
+                      disabled={suggestionConfirmed}
+                      onClick={useCategorySuggestion}
+                    >
+                      {categoryTouched ? 'Usar sugestão' : suggestionConfirmed ? 'Confirmado' : 'Confirmar'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="finance-form-row">
+              <label className="field">
+                <span>Cartão (CR)</span>
+                <select
+                  value={expenseForm.cartaoId}
+                  onChange={(event) => setExpenseForm((form) => ({ ...form, cartaoId: event.target.value }))}
+                >
+                  <option value="">Sem cartão / Débito / Pix</option>
+                  {cards.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.nome}{c.ultimosDigitos ? ` (•••• ${c.ultimosDigitos})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field">
+                <span>Responsável</span>
+                <select
+                  value={expenseForm.responsavel}
+                  onChange={(event) => setExpenseForm((form) => ({ ...form, responsavel: event.target.value }))}
+                >
+                  <option>Vitor</option>
+                  <option>Sophia</option>
+                </select>
+              </label>
+            </div>
+
+            {!editingExpense && (
+              <>
+                <div className="finance-form-row">
+                  <label className="field">
+                    <span>Parcelas</span>
+                    <select
+                      value={expenseForm.parcelas}
+                      onChange={(event) => setExpenseForm((form) => ({ ...form, parcelas: event.target.value }))}
+                    >
+                      <option value="1">1x (À vista)</option>
+                      {Array.from({ length: 23 }, (_, i) => i + 2).map((n) => (
+                        <option key={n} value={String(n)}>{n}x</option>
+                      ))}
+                      <option value="36">36x</option>
+                      <option value="48">48x</option>
+                    </select>
+                  </label>
+                  {Number(expenseForm.parcelas) > 1 && (
+                    <label className="field">
+                      <span>O valor informado é</span>
+                      <select
+                        value={expenseForm.valorTipo}
+                        onChange={(event) =>
+                          setExpenseForm((form) => ({
+                            ...form,
+                            valorTipo: event.target.value === 'parcela' ? 'parcela' : 'total',
+                          }))
+                        }
+                      >
+                        <option value="total">Total da compra</option>
+                        <option value="parcela">Valor de cada parcela</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+                {installmentPreview && (
+                  <p className="finance-installment-preview">{installmentPreview}</p>
+                )}
+              </>
+            )}
+
+            <footer className="modal-foot">
+              <button className="btn ghost" type="button" onClick={() => setExpenseModalOpen(false)}>Cancelar</button>
+              <button className="btn" type="submit" disabled={savingExpense}>{savingExpense ? 'Salvando…' : 'Salvar'}</button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: CRUD DE CARTÃO DE CRÉDITO (CR) */}
+      {cardModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingCard) setCardModalOpen(false);
+          }}
+        >
+          <form className="modal finance-expense-modal" onSubmit={saveCard}>
+            <header className="modal-head">
+              <h3>{editingCard ? 'Editar Cartão (CR)' : 'Novo Cartão de Crédito (CR)'}</h3>
+              <button className="modal-close" type="button" aria-label="Fechar" onClick={() => setCardModalOpen(false)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              </button>
+            </header>
+
+            <label className="field">
+              <span>Nome do cartão</span>
+              <input
+                value={cardForm.nome}
+                required
+                maxLength={80}
+                placeholder="Ex: Itaú Platinum"
+                onChange={(e) => setCardForm((f) => ({ ...f, nome: e.target.value }))}
+              />
+            </label>
+
+            <div className="finance-form-row">
+              <label className="field">
+                <span>Bandeira</span>
+                <select value={cardForm.bandeira} onChange={(e) => setCardForm((f) => ({ ...f, bandeira: e.target.value }))}>
+                  <option>Visa</option>
+                  <option>Mastercard</option>
+                  <option>Elo</option>
+                  <option>Amex</option>
+                  <option>Outro</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Últimos 4 dígitos (Itaú iOS)</span>
+                <input
+                  inputMode="numeric"
+                  maxLength={4}
+                  placeholder="1234"
+                  value={cardForm.ultimosDigitos}
+                  onChange={(e) => setCardForm((f) => ({ ...f, ultimosDigitos: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+                />
+              </label>
+            </div>
+
+            <div className="finance-form-row">
+              <label className="field">
+                <span>Dia de fechamento</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  required
+                  value={cardForm.diaFechamento}
+                  onChange={(e) => setCardForm((f) => ({ ...f, diaFechamento: e.target.value }))}
+                />
+              </label>
+              <label className="field">
+                <span>Dia de vencimento</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  required
+                  value={cardForm.diaVencimento}
+                  onChange={(e) => setCardForm((f) => ({ ...f, diaVencimento: e.target.value }))}
+                />
+              </label>
+            </div>
+
+            <div className="finance-form-row">
+              <label className="field">
+                <span>Limite (opcional)</span>
+                <input
+                  inputMode="decimal"
+                  placeholder="5000,00"
+                  value={cardForm.limite}
+                  onChange={(e) => setCardForm((f) => ({ ...f, limite: e.target.value }))}
+                />
+              </label>
+              <label className="field">
+                <span>Responsável</span>
+                <select value={cardForm.responsavel} onChange={(e) => setCardForm((f) => ({ ...f, responsavel: e.target.value }))}>
+                  <option>Vitor</option>
+                  <option>Sophia</option>
+                  <option>Compartilhado</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="field">
+              <span>Cor</span>
+              <div className="finance-color-picker">
+                {CARD_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`finance-color-dot${cardForm.cor === color ? ' is-active' : ''}`}
+                    style={{ backgroundColor: color }}
+                    aria-label={`Cor ${color}`}
+                    onClick={() => setCardForm((f) => ({ ...f, cor: color }))}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <footer className="modal-foot">
+              <button className="btn ghost" type="button" onClick={() => setCardModalOpen(false)}>Cancelar</button>
+              <button className="btn" type="submit" disabled={savingCard}>{savingCard ? 'Salvando…' : 'Salvar cartão'}</button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: INTEGRAÇÃO ITAÚ (iOS) */}
+      {itauModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !itauLoading) setItauModalOpen(false);
+          }}
+        >
+          <div className="modal finance-expense-modal">
+            <header className="modal-head">
+              <h3>Integração Itaú (iOS Atalhos)</h3>
+              <button className="modal-close" type="button" aria-label="Fechar" onClick={() => setItauModalOpen(false)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              </button>
+            </header>
+
+            <p className="muted" style={{ fontSize: '.85rem', margin: 0 }}>
+              Envie o texto bruto da notificação/SMS do Itaú direto para <code>POST /api/finance/itau</code> com o header <code>x-api-token</code>. O servidor extrai valor, estabelecimento, parcelas, cartão (pelos 4 dígitos) e evita duplicatas automaticamente.
+            </p>
+
+            <pre className="finance-code-snippet">{`POST ${window.location.origin}/api/finance/itau
+Headers: { "x-api-token": "<SEU_TOKEN>", "Content-Type": "application/json" }
+Body: { "mensagem": "<Texto da Notificação>", "responsavel": "Vitor" }`}</pre>
+
+            <label className="field">
+              <span>Testar ou importar mensagem do Itaú</span>
+              <textarea
+                rows={3}
+                placeholder="Ex: Compra aprovada no seu cartao final 1234 em 11/12/2026 as 14:32 no valor de R$ 240,00 em 3x em MERCADO LIVRE."
+                value={itauMessage}
+                onChange={(e) => setItauMessage(e.target.value)}
+              />
+            </label>
+
+            {itauPreview && (
+              <div className="finance-itau-preview">
+                <div><strong>Estabelecimento:</strong> {itauPreview.estabelecimento}</div>
+                <div><strong>Valor:</strong> {itauPreview.valor !== null ? currency.format(itauPreview.valor) : 'Não identificado'}</div>
+                <div><strong>Parcelas:</strong> {itauPreview.parcelas}x {itauPreview.valorEhParcela ? '(valor da parcela)' : '(valor total)'}</div>
+                <div><strong>Cartão:</strong> {itauPreview.cartao ? `${itauPreview.cartao.nome} (•••• ${itauPreview.cartao.ultimosDigitos})` : (itauPreview.ultimosDigitos ? `Final ${itauPreview.ultimosDigitos} (não cadastrado)` : 'Não identificado')}</div>
+                <div><strong>Fatura:</strong> {itauPreview.faturaMes}</div>
+              </div>
+            )}
+
+            {itauFeedback && <p className="finance-installment-preview">{itauFeedback}</p>}
+
+            <footer className="modal-foot">
+              <button className="btn ghost" type="button" disabled={itauLoading || !itauMessage.trim()} onClick={() => void previewItau()}>
+                Testar leitura
+              </button>
+              <button className="btn" type="button" disabled={itauLoading || !itauMessage.trim()} onClick={() => void importItauMessage()}>
+                {itauLoading ? 'Processando…' : 'Registrar gasto'}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

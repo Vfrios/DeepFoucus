@@ -70,3 +70,205 @@
   stroke: currentColor;
   stroke-width: 1.7;
 }
+
+
+/* Month navigation & header */
+.finance-header-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.finance-month-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.finance-month-btn {
+  min-width: 32px;
+  padding: 4px 10px;
+}
+
+.finance-month-label {
+  min-width: 132px;
+  text-align: center;
+  font-size: .92rem;
+}
+
+.finance-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.finance-section-head h3 {
+  margin: 0;
+}
+
+/* Credit cards grid */
+.finance-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.finance-credit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border-top-width: 4px;
+  border-radius: 12px;
+  background: var(--panel, rgba(255, 255, 255, 0.03));
+  cursor: pointer;
+  transition: border-color .15s ease, transform .15s ease;
+}
+
+.finance-credit-card:hover {
+  transform: translateY(-1px);
+}
+
+.finance-credit-card.is-selected {
+  border-color: var(--accent);
+}
+
+.finance-credit-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.finance-card-meta {
+  display: block;
+  color: var(--mute);
+  font-size: .78rem;
+  margin-top: 2px;
+}
+
+.finance-credit-card-dates {
+  display: flex;
+  justify-content: space-between;
+  font-size: .8rem;
+  color: var(--mute);
+}
+
+.finance-credit-card-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.finance-card-limit-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.finance-card-limit-bar {
+  height: 100%;
+  border-radius: 999px;
+}
+
+/* Inline badges */
+.finance-est-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.finance-badges-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.finance-installment-badge,
+.finance-card-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 600;
+}
+
+.finance-installment-badge {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.finance-card-badge {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--mute);
+}
+
+/* Form helpers */
+.finance-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.finance-installment-preview {
+  margin: -4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: .82rem;
+  font-weight: 500;
+}
+
+.finance-color-picker {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.finance-color-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.finance-color-dot.is-active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.finance-code-snippet {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: .75rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.finance-itau-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  font-size: .84rem;
+}
+
+@media (max-width: 520px) {
+  .finance-form-row {
+    grid-template-columns: 1fr;
+  }
+}
