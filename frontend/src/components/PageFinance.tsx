@@ -105,7 +105,8 @@ function formatMonthLabel(ym: string): string {
 }
 
 function toLocalDateInput(iso?: string): string {
-  const d = iso ? new Date(iso) : new Date();
+  const parsed = iso ? new Date(iso) : new Date();
+  const d = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
     year: 'numeric',
@@ -417,8 +418,9 @@ export default function PageFinance() {
     setSavingExpense(true);
     setError('');
     try {
-      const isoDate = editingExpense
-        ? editingExpense.data
+      const originalDay = editingExpense ? toLocalDateInput(editingExpense.data) : '';
+      const isoDate = editingExpense && expenseForm.data === originalDay
+        ? new Date(editingExpense.data).toISOString()
         : `${expenseForm.data}T12:00:00-03:00`;
       const body = {
         valor: expenseForm.valor,
@@ -607,7 +609,10 @@ export default function PageFinance() {
         type="button"
         aria-label={`Editar gasto de ${expense.estabelecimento}`}
         title="Editar gasto"
-        onClick={() => openExpenseModal(expense)}
+        onClick={(event) => {
+          event.stopPropagation();
+          openExpenseModal(expense);
+        }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20ZM14 7l3 3" />
@@ -942,18 +947,17 @@ export default function PageFinance() {
                   onChange={(event) => setExpenseForm((form) => ({ ...form, valor: event.target.value }))}
                 />
               </label>
-              {!editingExpense && (
-                <label className="field">
-                  <span>Data</span>
-                  <input
-                    type="date"
-                    value={expenseForm.data}
-                    required
-                    onChange={(event) => setExpenseForm((form) => ({ ...form, data: event.target.value }))}
-                  />
-                </label>
-              )}
+              <label className="field">
+                <span>Data</span>
+                <input
+                  type="date"
+                  value={expenseForm.data}
+                  required
+                  onChange={(event) => setExpenseForm((form) => ({ ...form, data: event.target.value }))}
+                />
+              </label>
             </div>
+            {error && <p className="finance-error" role="alert">{error}</p>}
 
             <label className="field">
               <span>Estabelecimento</span>
