@@ -1093,9 +1093,70 @@ r.get('/exportar', jwtAuth, financeRole, async (req, res, next) => {
 
 r.patch('/:id', jwtAuth, financeRole, async (req, res, next) => {
   if (!ObjectId.isValid(req.params.id)) { res.status(400).json({ error: 'id inválido' }); return; }
-  const patch = buildExpensePatch(req.body && typeof req.body === 'object' ? req.body : {});
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const patch = buildExpensePatch(body);
   if (patch.error || !patch.set) { res.status(400).json({ error: patch.error ?? 'nenhum campo para atualizar' }); return; }
   try {
+    await ensureDefaultCards();
+    const col = await collection();
+    const targetId = new ObjectId(req.params.id);
+
+    // Se alterou o responsável para "Eu e Bebeco" (divisão 50/50)
+    const respInfo = typeof patch.set.responsavel === 'string'
+      ? resolveResponsible(patch.set.responsavel)
+      : null;
+
+    if (respInfo?.split) {
+      const existing = await col.findOne({ _id: targetId });
+      if (!existing) { res.status(404).json({ error: 'gasto não encontrado' }); return; }
+
+      const fullAmount = patch.set.valor ?? existing.valor;
+      const halves = splitInstallmentAmounts(fullAmount, 2);
+      const colCards = await cardCollection();
+      const cardVitor = await colCards.findOne({ ultimosDigitos: '7780' });
+      const cardBebeco = await colCards.findOne({ ultimosDigitos: '0826' });
+
+      const baseFields: Partial<Expense> = {
+        ...patch.set,
+        data: patch.set.data ?? existing.data,
+        estabelecimento: patch.set.estabelecimento ?? existing.estabelecimento,
+        categoria: patch.set.categoria ?? existing.categoria,
+        local: patch.set.local ?? existing.local,
+        origem: patch.set.origem ?? existing.origem,
+      };
+
+      const vitorUpdate: Partial<Expense> = {
+        ...baseFields,
+        valor: halves[0],
+        responsavel: 'Vitor',
+        ...(cardVitor?._id ? { cartaoId: String(cardVitor._id), cartaoNome: cardVitor.nome } : {}),
+      };
+
+      const updatedVitor = await col.findOneAndUpdate(
+        { _id: targetId },
+        { $set: vitorUpdate },
+        { returnDocument: 'after' }
+      );
+
+      const { _id: _ignoredId, ...existingRest } = existing;
+      const bebecoDoc: Expense = {
+        ...existingRest,
+        ...baseFields,
+        valor: halves[1],
+        responsavel: 'Sophia',
+        ...(cardBebeco?._id ? { cartaoId: String(cardBebeco._id), cartaoNome: cardBebeco.nome } : {}),
+      };
+      await col.insertOne(bebecoDoc);
+
+      notifyAndroid('RELOAD_FINANCE');
+      res.json({ ...(updatedVitor ?? existing), _id: String(targetId), dividido: true });
+      return;
+    }
+
+    if (respInfo && !respInfo.split) {
+      patch.set.responsavel = respInfo.targets[0];
+    }
+
     if (patch.set.cartaoId) {
       const card = await (await cardCollection()).findOne({ _id: new ObjectId(patch.set.cartaoId) });
       if (card) {
@@ -1106,8 +1167,8 @@ r.patch('/:id', jwtAuth, financeRole, async (req, res, next) => {
     if (Object.keys(patch.set).length) updateDoc.$set = patch.set;
     if (patch.unset && Object.keys(patch.unset).length) updateDoc.$unset = patch.unset;
 
-    const expense = await (await collection()).findOneAndUpdate(
-      { _id: new ObjectId(req.params.id) },
+    const expense = await col.findOneAndUpdate(
+      { _id: targetId },
       updateDoc,
       { returnDocument: 'after' }
     );

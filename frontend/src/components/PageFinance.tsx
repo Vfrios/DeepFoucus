@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { api, getToken } from '../lib/api';
 import { subscribeRealtime } from '../lib/realtime';
 
@@ -132,6 +132,18 @@ export default function PageFinance() {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [deletingId, setDeletingId] = useState('');
+
+  // Edição inline na tabela / card mobile
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineForm, setInlineForm] = useState({
+    data: '',
+    estabelecimento: '',
+    categoria: '',
+    responsavel: 'Vitor',
+    valor: '',
+    cartaoId: '',
+  });
+  const [savingInline, setSavingInline] = useState(false);
 
   // Modal de Gasto
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
@@ -602,16 +614,62 @@ export default function PageFinance() {
     </button>
   );
 
+  const startInlineEdit = (expense: Expense) => {
+    setError('');
+    setInlineEditId(expense._id);
+    setInlineForm({
+      data: toLocalDateInput(expense.data),
+      estabelecimento: expense.estabelecimento,
+      categoria: expense.categoria,
+      responsavel: expense.responsavel || 'Vitor',
+      valor: String(expense.valor).replace('.', ','),
+      cartaoId: expense.cartaoId || '',
+    });
+  };
+
+  const cancelInlineEdit = () => {
+    setInlineEditId(null);
+  };
+
+  const saveInlineEdit = async (expense: Expense) => {
+    setSavingInline(true);
+    setError('');
+    try {
+      const originalDay = toLocalDateInput(expense.data);
+      const isoDate = inlineForm.data === originalDay
+        ? new Date(expense.data).toISOString()
+        : `${inlineForm.data}T12:00:00-03:00`;
+
+      await api<Expense>(`/finance/${encodeURIComponent(expense._id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          data: isoDate,
+          estabelecimento: inlineForm.estabelecimento.trim(),
+          categoria: inlineForm.categoria.trim(),
+          responsavel: inlineForm.responsavel,
+          valor: inlineForm.valor,
+          cartaoId: inlineForm.cartaoId || '',
+        }),
+      });
+      setInlineEditId(null);
+      await loadData();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível salvar a edição.');
+    } finally {
+      setSavingInline(false);
+    }
+  };
+
   const renderActions = (expense: Expense) => (
     <div className="finance-row-actions">
       <button
         className="finance-delete"
         type="button"
         aria-label={`Editar gasto de ${expense.estabelecimento}`}
-        title="Editar gasto"
+        title="Editar gasto inline"
         onClick={(event) => {
           event.stopPropagation();
-          openExpenseModal(expense);
+          startInlineEdit(expense);
         }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -845,6 +903,108 @@ export default function PageFinance() {
                     </thead>
                     <tbody>
                       {expenses.map((expense) => {
+                        const isEditing = inlineEditId === expense._id;
+                        if (isEditing) {
+                          const handleKeyDown = (e: KeyboardEvent) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void saveInlineEdit(expense);
+                            } else if (e.key === 'Escape') {
+                              cancelInlineEdit();
+                            }
+                          };
+                          return (
+                            <tr key={expense._id} className="finance-row-editing">
+                              <td data-label="Data">
+                                <input
+                                  type="date"
+                                  className="finance-inline-input"
+                                  value={inlineForm.data}
+                                  onKeyDown={handleKeyDown}
+                                  onChange={(e) => setInlineForm((f) => ({ ...f, data: e.target.value }))}
+                                />
+                              </td>
+                              <td data-label="Estabelecimento">
+                                <div className="finance-inline-est">
+                                  <input
+                                    className="finance-inline-input"
+                                    value={inlineForm.estabelecimento}
+                                    maxLength={200}
+                                    onKeyDown={handleKeyDown}
+                                    onChange={(e) => setInlineForm((f) => ({ ...f, estabelecimento: e.target.value }))}
+                                  />
+                                  {cards.length > 0 && (
+                                    <select
+                                      className="finance-inline-select"
+                                      value={inlineForm.cartaoId}
+                                      onChange={(e) => setInlineForm((f) => ({ ...f, cartaoId: e.target.value }))}
+                                    >
+                                      <option value="">Sem cartão</option>
+                                      {cards.map((c) => (
+                                        <option key={c._id} value={c._id}>{c.nome}</option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              </td>
+                              <td data-label="Categoria">
+                                <input
+                                  className="finance-inline-input"
+                                  value={inlineForm.categoria}
+                                  maxLength={80}
+                                  onKeyDown={handleKeyDown}
+                                  onChange={(e) => setInlineForm((f) => ({ ...f, categoria: e.target.value }))}
+                                />
+                              </td>
+                              <td data-label="Responsável">
+                                <select
+                                  className="finance-inline-select"
+                                  value={inlineForm.responsavel}
+                                  onChange={(e) => setInlineForm((f) => ({ ...f, responsavel: e.target.value }))}
+                                >
+                                  <option value="Vitor">Eu (Vitor)</option>
+                                  <option value="Sophia">Bebeco</option>
+                                  <option value="Mãe">Mãe</option>
+                                  <option value="Eu e Bebeco">Eu e Bebeco (50% / 50%)</option>
+                                </select>
+                              </td>
+                              <td data-label="Valor" className="finance-value-column">
+                                <input
+                                  inputMode="decimal"
+                                  className="finance-inline-input finance-inline-value"
+                                  value={inlineForm.valor}
+                                  onKeyDown={handleKeyDown}
+                                  onChange={(e) => setInlineForm((f) => ({ ...f, valor: e.target.value }))}
+                                />
+                              </td>
+                              <td className="finance-action-column">
+                                <div className="finance-row-actions">
+                                  <button
+                                    className="finance-inline-save"
+                                    type="button"
+                                    title="Salvar"
+                                    aria-label="Salvar edição"
+                                    disabled={savingInline}
+                                    onClick={() => void saveInlineEdit(expense)}
+                                  >
+                                    ✓
+                                  </button>
+                                  <button
+                                    className="finance-inline-cancel"
+                                    type="button"
+                                    title="Cancelar"
+                                    aria-label="Cancelar edição"
+                                    disabled={savingInline}
+                                    onClick={cancelInlineEdit}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
                         const respLabel = labelResponsible(expense.responsavel);
                         return (
                           <tr key={expense._id}>
@@ -883,34 +1043,103 @@ export default function PageFinance() {
                   </table>
                 </div>
                 <div className="finance-mobile-list">
-                  {expenses.map((expense) => (
-                    <article className="finance-mobile-card" key={expense._id}>
-                      <div className="finance-mobile-card-top">
-                        <div>
-                          <span className="finance-mobile-date finance-numeric">{dateTime.format(new Date(expense.data))}</span>
-                          <strong className="finance-mobile-establishment">{expense.estabelecimento}</strong>
-                          <div className="finance-badges-inline">
-                            {expense.parcelaTotal && expense.parcelaTotal > 1 && (
-                              <span className="finance-installment-badge">
-                                {expense.parcelaAtual}/{expense.parcelaTotal}
-                              </span>
+                  {expenses.map((expense) => {
+                    if (inlineEditId === expense._id) {
+                      return (
+                        <article className="finance-mobile-card finance-row-editing" key={expense._id}>
+                          <div className="finance-inline-mobile">
+                            <input
+                              className="finance-inline-input"
+                              placeholder="Estabelecimento"
+                              value={inlineForm.estabelecimento}
+                              onChange={(e) => setInlineForm((f) => ({ ...f, estabelecimento: e.target.value }))}
+                            />
+                            <div className="finance-form-row">
+                              <input
+                                inputMode="decimal"
+                                className="finance-inline-input"
+                                placeholder="Valor"
+                                value={inlineForm.valor}
+                                onChange={(e) => setInlineForm((f) => ({ ...f, valor: e.target.value }))}
+                              />
+                              <input
+                                type="date"
+                                className="finance-inline-input"
+                                value={inlineForm.data}
+                                onChange={(e) => setInlineForm((f) => ({ ...f, data: e.target.value }))}
+                              />
+                            </div>
+                            <div className="finance-form-row">
+                              <input
+                                className="finance-inline-input"
+                                placeholder="Categoria"
+                                value={inlineForm.categoria}
+                                onChange={(e) => setInlineForm((f) => ({ ...f, categoria: e.target.value }))}
+                              />
+                              <select
+                                className="finance-inline-select"
+                                value={inlineForm.responsavel}
+                                onChange={(e) => setInlineForm((f) => ({ ...f, responsavel: e.target.value }))}
+                              >
+                                <option value="Vitor">Eu (Vitor)</option>
+                                <option value="Sophia">Bebeco</option>
+                                <option value="Mãe">Mãe</option>
+                                <option value="Eu e Bebeco">Eu e Bebeco (50% / 50%)</option>
+                              </select>
+                            </div>
+                            {cards.length > 0 && (
+                              <select
+                                className="finance-inline-select"
+                                value={inlineForm.cartaoId}
+                                onChange={(e) => setInlineForm((f) => ({ ...f, cartaoId: e.target.value }))}
+                              >
+                                <option value="">Sem cartão</option>
+                                {cards.map((c) => (
+                                  <option key={c._id} value={c._id}>{c.nome}</option>
+                                ))}
+                              </select>
                             )}
-                            {expense.cartaoNome && (
-                              <span className="finance-card-badge">{expense.cartaoNome}</span>
-                            )}
+                            <div className="finance-inline-mobile-actions">
+                              <button className="btn ghost" type="button" disabled={savingInline} onClick={cancelInlineEdit}>
+                                Cancelar
+                              </button>
+                              <button className="btn" type="button" disabled={savingInline} onClick={() => void saveInlineEdit(expense)}>
+                                {savingInline ? 'Salvando…' : 'Salvar'}
+                              </button>
+                            </div>
                           </div>
+                        </article>
+                      );
+                    }
+                    return (
+                      <article className="finance-mobile-card" key={expense._id}>
+                        <div className="finance-mobile-card-top">
+                          <div>
+                            <span className="finance-mobile-date finance-numeric">{dateTime.format(new Date(expense.data))}</span>
+                            <strong className="finance-mobile-establishment">{expense.estabelecimento}</strong>
+                            <div className="finance-badges-inline">
+                              {expense.parcelaTotal && expense.parcelaTotal > 1 && (
+                                <span className="finance-installment-badge">
+                                  {expense.parcelaAtual}/{expense.parcelaTotal}
+                                </span>
+                              )}
+                              {expense.cartaoNome && (
+                                <span className="finance-card-badge">{expense.cartaoNome}</span>
+                              )}
+                            </div>
+                          </div>
+                          {renderActions(expense)}
                         </div>
-                        {renderActions(expense)}
-                      </div>
-                      <div className="finance-mobile-card-bottom">
-                        <strong className="finance-mobile-value finance-numeric">{currency.format(expense.valor)}</strong>
-                        <span className={`finance-origin-badge${expense.responsavel === 'Sophia' ? ' is-sophia' : ''}`}>
-                          {labelResponsible(expense.responsavel)}
-                        </span>
-                        {renderCategoryTag(expense.categoria)}
-                      </div>
-                    </article>
-                  ))}
+                        <div className="finance-mobile-card-bottom">
+                          <strong className="finance-mobile-value finance-numeric">{currency.format(expense.valor)}</strong>
+                          <span className={`finance-origin-badge${expense.responsavel === 'Sophia' ? ' is-sophia' : ''}`}>
+                            {labelResponsible(expense.responsavel)}
+                          </span>
+                          {renderCategoryTag(expense.categoria)}
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -1028,7 +1257,7 @@ export default function PageFinance() {
                   <option value="Vitor">Eu (Vitor)</option>
                   <option value="Sophia">Bebeco</option>
                   <option value="Mãe">Mãe</option>
-                  {!editingExpense && <option value="Eu e Bebeco">Eu e Bebeco (50% / 50%)</option>}
+                  <option value="Eu e Bebeco">Eu e Bebeco (50% / 50%)</option>
                 </select>
               </label>
             </div>
