@@ -63,12 +63,13 @@ interface ItauPreview {
   cartao: { _id: string; nome: string; ultimosDigitos: string } | null;
 }
 
-type ExpenseFilter = 'all' | 'vitor' | 'sophia';
+type ExpenseFilter = 'all' | 'Vitor' | 'Sophia' | 'Mãe';
 
-const origins: Record<Exclude<ExpenseFilter, 'all'>, string> = {
-  vitor: 'iOS-Vitor',
-  sophia: 'iOS-Sophia',
-};
+function labelResponsible(resp: string): string {
+  if (resp === 'Vitor') return 'Eu (Vitor)';
+  if (resp === 'Sophia') return 'Bebeco';
+  return resp || 'Outro';
+}
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const dateTime = new Intl.DateTimeFormat('pt-BR', {
   dateStyle: 'short',
@@ -245,24 +246,26 @@ export default function PageFinance() {
   const expenses = useMemo(() => {
     if (!payload) return [];
     return payload.gastos.filter((expense) => {
-      const matchesOrigin = filter === 'all' || expense.origem === origins[filter];
+      const matchesResp = filter === 'all' || expense.responsavel === filter;
       const matchesCategory = !categoryFilter || expense.categoria === categoryFilter;
       const matchesCard = !cardFilter || expense.cartaoId === cardFilter;
-      return matchesOrigin && matchesCategory && matchesCard;
+      return matchesResp && matchesCategory && matchesCard;
     });
   }, [cardFilter, categoryFilter, filter, payload]);
 
   const totals = useMemo(() => {
-    const result = { all: 0, vitor: 0, sophia: 0 };
+    const result = { all: 0, vitor: 0, sophia: 0, mae: 0 };
     for (const expense of expenses) {
       result.all += expense.valor;
-      if (expense.origem === origins.vitor) result.vitor += expense.valor;
-      if (expense.origem === origins.sophia) result.sophia += expense.valor;
+      if (expense.responsavel === 'Vitor') result.vitor += expense.valor;
+      else if (expense.responsavel === 'Sophia') result.sophia += expense.valor;
+      else if (expense.responsavel === 'Mãe') result.mae += expense.valor;
     }
     return {
       all: Number(result.all.toFixed(2)),
       vitor: Number(result.vitor.toFixed(2)),
       sophia: Number(result.sophia.toFixed(2)),
+      mae: Number(result.mae.toFixed(2)),
     };
   }, [expenses]);
 
@@ -310,7 +313,6 @@ export default function PageFinance() {
     try {
       const params = new URLSearchParams();
       params.set('mes', selectedMonth);
-      if (filter !== 'all') params.set('origem', origins[filter]);
       if (categoryFilter) params.set('categoria', categoryFilter);
       const query = params.size > 0 ? `?${params.toString()}` : '';
       const response = await fetch(`/api/finance/exportar${query}`, {
@@ -427,9 +429,7 @@ export default function PageFinance() {
         cartaoId: expenseForm.cartaoId || '',
         data: isoDate,
         local: editingExpense?.local || '',
-        origem:
-          editingExpense?.origem ||
-          (expenseForm.responsavel.toLocaleLowerCase('pt-BR') === 'sophia' ? origins.sophia : origins.vitor),
+        origem: editingExpense?.origem || 'iOS',
       };
 
       if (editingExpense) {
@@ -684,13 +684,19 @@ export default function PageFinance() {
               <strong className="finance-numeric">{currency.format(totals.all)}</strong>
             </div>
             <div className="finance-total">
-              <span>Vitor</span>
+              <span>Eu (Vitor)</span>
               <strong className="finance-numeric">{currency.format(totals.vitor)}</strong>
             </div>
             <div className="finance-total">
-              <span>Sophia</span>
+              <span>Bebeco</span>
               <strong className="finance-numeric">{currency.format(totals.sophia)}</strong>
             </div>
+            {totals.mae > 0 && (
+              <div className="finance-total">
+                <span>Mãe</span>
+                <strong className="finance-numeric">{currency.format(totals.mae)}</strong>
+              </div>
+            )}
           </section>
 
           <section className="finance-section" aria-labelledby="finance-cards-title">
@@ -799,17 +805,18 @@ export default function PageFinance() {
             <h3 id="finance-expenses-title">Gastos de {formatMonthLabel(selectedMonth)}</h3>
             <div className="finance-toolbar" aria-label="Filtros de gastos">
               <label className="finance-select">
-                <span>Origem</span>
+                <span>Quem comprou</span>
                 <select
                   value={filter}
                   onChange={(event) => {
                     const value = event.currentTarget.value;
-                    if (value === 'all' || value === 'vitor' || value === 'sophia') setFilter(value);
+                    if (value === 'all' || value === 'Vitor' || value === 'Sophia' || value === 'Mãe') setFilter(value);
                   }}
                 >
                   <option value="all">Todos</option>
-                  <option value="vitor">Vitor</option>
-                  <option value="sophia">Sophia</option>
+                  <option value="Vitor">Eu (Vitor)</option>
+                  <option value="Sophia">Bebeco</option>
+                  <option value="Mãe">Mãe</option>
                 </select>
               </label>
               <label className="finance-select">
@@ -840,7 +847,7 @@ export default function PageFinance() {
                         <th scope="col">Data</th>
                         <th scope="col">Estabelecimento</th>
                         <th scope="col">Categoria</th>
-                        <th scope="col">Origem</th>
+                        <th scope="col">Responsável</th>
                         <th scope="col" className="finance-value-column">Valor</th>
                         <th scope="col" className="finance-action-column">
                           <span className="finance-visually-hidden">Ações</span>
@@ -849,11 +856,7 @@ export default function PageFinance() {
                     </thead>
                     <tbody>
                       {expenses.map((expense) => {
-                        const originLabel = expense.origem === origins.vitor
-                          ? 'Vitor'
-                          : expense.origem === origins.sophia
-                            ? 'Sophia'
-                            : expense.origem || 'Outro';
+                        const respLabel = labelResponsible(expense.responsavel);
                         return (
                           <tr key={expense._id}>
                             <td data-label="Data" className="finance-numeric">{dateTime.format(new Date(expense.data))}</td>
@@ -875,9 +878,9 @@ export default function PageFinance() {
                             <td data-label="Categoria">
                               {renderCategoryTag(expense.categoria)}
                             </td>
-                            <td data-label="Origem">
-                              <span className={`finance-origin-badge${originLabel === 'Sophia' ? ' is-sophia' : ''}`}>
-                                {originLabel}
+                            <td data-label="Responsável">
+                              <span className={`finance-origin-badge${expense.responsavel === 'Sophia' ? ' is-sophia' : ''}`}>
+                                {respLabel}
                               </span>
                             </td>
                             <td data-label="Valor" className="finance-value-column finance-numeric">
@@ -912,12 +915,8 @@ export default function PageFinance() {
                       </div>
                       <div className="finance-mobile-card-bottom">
                         <strong className="finance-mobile-value finance-numeric">{currency.format(expense.valor)}</strong>
-                        <span className={`finance-origin-badge${expense.origem === origins.sophia ? ' is-sophia' : ''}`}>
-                          {expense.origem === origins.vitor
-                            ? 'Vitor'
-                            : expense.origem === origins.sophia
-                              ? 'Sophia'
-                              : expense.origem || 'Outro'}
+                        <span className={`finance-origin-badge${expense.responsavel === 'Sophia' ? ' is-sophia' : ''}`}>
+                          {labelResponsible(expense.responsavel)}
                         </span>
                         {renderCategoryTag(expense.categoria)}
                       </div>
@@ -1033,13 +1032,15 @@ export default function PageFinance() {
               </label>
 
               <label className="field">
-                <span>Responsável</span>
+                <span>Quem comprou</span>
                 <select
                   value={expenseForm.responsavel}
                   onChange={(event) => setExpenseForm((form) => ({ ...form, responsavel: event.target.value }))}
                 >
-                  <option>Vitor</option>
-                  <option>Sophia</option>
+                  <option value="Vitor">Eu (Vitor)</option>
+                  <option value="Sophia">Bebeco</option>
+                  <option value="Mãe">Mãe</option>
+                  {!editingExpense && <option value="Eu e Bebeco">Eu e Bebeco (50% / 50%)</option>}
                 </select>
               </label>
             </div>
@@ -1238,7 +1239,11 @@ export default function PageFinance() {
 
             <pre className="finance-code-snippet">{`POST ${window.location.origin}/api/finance/itau
 Headers: { "x-api-token": "<SEU_TOKEN>", "Content-Type": "application/json" }
-Body: { "mensagem": "<Texto da Notificação>", "responsavel": "Vitor" }`}</pre>
+Body: {
+  "mensagem": "<Texto do SMS>",
+  "local": "<Localização Atual>",
+  "responsavel": "<Eu | Mãe | Bebeco | Eu e Bebeco>"
+}`}</pre>
 
             <label className="field">
               <span>Testar ou importar mensagem do Itaú</span>

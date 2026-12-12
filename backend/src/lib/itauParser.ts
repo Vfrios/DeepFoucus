@@ -2,6 +2,7 @@ export interface ParsedItauMessage {
   valor: number | null;
   estabelecimento: string;
   ultimosDigitos?: string;
+  cartaoTexto?: string;
   parcelas: number;
   valorEhParcela: boolean;
   data: Date;
@@ -14,12 +15,11 @@ function money(value: number): number {
 
 export function parseBrazilianCurrency(raw: string): number | null {
   const cleaned = raw
-    .replace(/R\$/gi, '')
+    .replace(/R[\$S]/gi, '')
     .replace(/\s+/g, '')
     .trim();
   if (!cleaned) return null;
 
-  // Ex: 1.234,56 -> 1234.56 | 1234,56 -> 1234.56 | 1234.56 -> 1234.56
   let normalized = cleaned;
   if (cleaned.includes(',') && cleaned.includes('.')) {
     normalized = cleaned.replace(/\./g, '').replace(',', '.');
@@ -35,8 +35,8 @@ export function parseBrazilianCurrency(raw: string): number | null {
 }
 
 function extractDateFromText(text: string, fallbackNow: Date): Date {
-  // Procura dd/mm/yyyy ou dd/mm opcionalmente seguido de "as/às HH:MM"
-  const dateMatch = /\b(\d{2})\/(\d{2})(?:\/(\d{2,4}))?(?:\s*(?:as|às|a|em|-)?\s*(\d{2}):(\d{2}))?\b/i.exec(text);
+  // Suporta dd/mm/yyyy ou dd/mm seguido de "as/às 23h40" ou "23:40"
+  const dateMatch = /\b(\d{2})\/(\d{2})(?:\/(\d{2,4}))?(?:\s*(?:as|às|a|em|-)?\s*(\d{2})[:h](\d{2}))?\b/i.exec(text);
   if (!dateMatch) return fallbackNow;
 
   const day = Number(dateMatch[1]);
@@ -73,9 +73,9 @@ function cleanEstablishment(raw: string): string {
   return raw
     .replace(/^[\s\-–—:,.;]+/, '')
     .replace(/[\s\-–—:,.;]+$/, '')
-    .replace(/\s+(?:em\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?.*|no\s+dia\s+\d{1,2}\/\d{1,2}.*|as\s+\d{2}:\d{2}.*|às\s+\d{2}:\d{2}.*)$/i, '')
+    .replace(/\s+(?:em\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?.*|no\s+dia\s+\d{1,2}\/\d{1,2}.*|as\s+\d{2}[:h]\d{2}.*|às\s+\d{2}[:h]\d{2}.*)$/i, '')
     .replace(/\s*\(?(?:cart[aã]o\s+)?final\s*:?\s*\d{4}\)?/gi, '')
-    .replace(/\s+em\s+\d{1,2}x(?:\s+de\s+R\$\s*[\d.,]+)?/gi, '')
+    .replace(/\s+em\s+\d{1,2}x(?:\s+de\s+R[\$S]\s*[\d.,]+)?/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120);
@@ -89,19 +89,21 @@ export function parseItauMessage(rawText: string, now = new Date()): ParsedItauM
   let tipo: ParsedItauMessage['tipo'] = 'desconhecido';
   if (/\bpix\b/.test(lower)) tipo = 'pix';
   else if (/\bd[eé]bito\b/.test(lower)) tipo = 'debito';
-  else if (/cart[aã]o|cr[eé]dito|final\s*:?\s*\d{4}/.test(lower)) tipo = 'credito';
+  else if (/cart[aã]o|cr[eé]dito|final\s*:?\s*\d{4}|itau|itaú/.test(lower)) tipo = 'credito';
 
-  // 2. Últimos 4 dígitos do cartão
+  // 2. Nome do cartão e últimos 4 dígitos
+  const cardWithNameMatch = /aprovada\s+no\s+(.+?)\s+final\s*:?\s*(\d{4})\b/i.exec(text);
   const cardMatch = /(?:final\s*:?\s*|[*•]{2,}\s*|cart[aã]o\s+(?:final\s+)?)(?:n[°º]?\s*)?(\d{4})\b/i.exec(text);
-  const ultimosDigitos = cardMatch?.[1];
+  const ultimosDigitos = cardWithNameMatch?.[2] ?? cardMatch?.[1];
+  const cartaoTexto = cardWithNameMatch?.[1]?.replace(/^seu\s+cart[aã]o\s*/i, '').trim() || undefined;
 
-  // 3. Parcelas (ex: "em 5x de R$ 250,00", "em 3x", "6 parcelas")
+  // 3. Parcelas e Valor (suporta R$ e RS)
   let parcelas = 1;
   let valorEhParcela = false;
   let valor: number | null = null;
 
-  const parcelWithAmountMatch = /\b(?:em\s+)?(\d{1,2})\s*x\s+de\s+R\$\s*([\d.,]+)/i.exec(text);
-  const totalAmountMatch = /R\$\s*([\d.,]+)/i.exec(text);
+  const parcelWithAmountMatch = /\b(?:em\s+)?(\d{1,2})\s*x\s+de\s+R[\$S]\s*([\d.,]+)/i.exec(text);
+  const totalAmountMatch = /\bR[\$S]\s*([\d.,]+)/i.exec(text);
 
   if (parcelWithAmountMatch) {
     const n = Number(parcelWithAmountMatch[1]);
@@ -109,7 +111,6 @@ export function parseItauMessage(rawText: string, now = new Date()): ParsedItauM
     const totalCandidate = totalAmountMatch ? parseBrazilianCurrency(totalAmountMatch[1]) : null;
     const parcelCandidate = parseBrazilianCurrency(parcelWithAmountMatch[2]);
 
-    // Se o primeiro "R$" for antes do "Nx de R$" e diferente do valor da parcela, ele é o valor total
     if (
       totalCandidate &&
       parcelCandidate &&
@@ -140,12 +141,12 @@ export function parseItauMessage(rawText: string, now = new Date()): ParsedItauM
   // 5. Estabelecimento
   let estabelecimento = '';
   const patterns: RegExp[] = [
+    // Formato SMS Itaú real: "... final 7780 - PORTO RICO ESTACIONA - RS 36,00 em 04/04/2026 as 23h40."
+    /final\s*:?\s*\d{4}\s*[-–—]\s*(.+?)\s*[-–—]\s*R[\$S]/i,
     // "... no valor de R$ 89,90 em UBER *TRIP."
-    /R\$\s*[\d.,]+(?:\s+em\s+\d{1,2}x(?:\s+de\s+R\$\s*[\d.,]+)?)?\s+(?:em|no estabelecimento|na loja|no|na|para)\s+(.+?)(?:\.\s|$|\s+em\s+\d{2}\/\d{2}|\s+no\s+cart[aã]o|\s+com\s+seu\s+cart[aã]o)/i,
+    /R[\$S]\s*[\d.,]+(?:\s+em\s+\d{1,2}x(?:\s+de\s+R[\$S]\s*[\d.,]+)?)?\s+(?:em|no estabelecimento|na loja|no|na|para)\s+(.+?)(?:\.\s|$|\s+em\s+\d{2}\/\d{2}|\s+no\s+cart[aã]o|\s+com\s+seu\s+cart[aã]o)/i,
     // "Compra de R$ 45,50 aprovada no cartao final 9876 em IFOOD *IFOOD."
     /(?:aprovada|realizada)(?:\s+no\s+cart[aã]o[^.,-]*?)?\s+(?:em|no|na)\s+(.+?)(?:\.\s|$|\s+em\s+\d{2}\/\d{2}|\s+com\s+seu\s+cart[aã]o)/i,
-    // "ITAU: Compra aprovada no cartao final 4321 - MERCADO LIVRE - R$ 1.250,00"
-    /final\s*:?\s*\d{4}\s*[-–—]\s*(.+?)\s*[-–—]\s*R\$/i,
     // "Pix enviado de R$ 50,00 para JOAO SILVA"
     /\bpara\s+(.+?)(?:\.\s|$|\s+em\s+\d{2}\/\d{2})/i,
   ];
@@ -162,15 +163,15 @@ export function parseItauMessage(rawText: string, now = new Date()): ParsedItauM
   }
 
   if (!estabelecimento) {
-    // Fallback: remove trechos padrão e usa o restante
     const stripped = text
       .replace(/^ita[uú]\s*:?\s*/i, '')
       .replace(/compra\s+(?:aprovada|realizada)/gi, '')
       .replace(/no\s+valor\s+de/gi, '')
-      .replace(/R\$\s*[\d.,]+/gi, '')
+      .replace(/\bR[\$S]\s*[\d.,]+/gi, '')
       .replace(/(?:no\s+seu\s+|no\s+|com\s+seu\s+)?cart[aã]o(?:\s+ita[uú])?\s*(?:final\s*:?\s*\d{4})?/gi, '')
+      .replace(/\d+%\s+do\s+limite\s+utilizado.*$/i, '')
       .replace(/\b\d{2}\/\d{2}(?:\/\d{2,4})?\b/g, '')
-      .replace(/\b(?:as|às)\s*\d{2}:\d{2}\b/gi, '');
+      .replace(/\b(?:as|às)\s*\d{2}[:h]\d{2}\b/gi, '');
     estabelecimento = cleanEstablishment(stripped) || 'Compra Itaú';
   }
 
@@ -178,6 +179,7 @@ export function parseItauMessage(rawText: string, now = new Date()): ParsedItauM
     valor,
     estabelecimento,
     ...(ultimosDigitos ? { ultimosDigitos } : {}),
+    ...(cartaoTexto ? { cartaoTexto } : {}),
     parcelas,
     valorEhParcela,
     data,

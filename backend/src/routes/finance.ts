@@ -244,6 +244,124 @@ function money(value: number): number {
   return Number(value.toFixed(2));
 }
 
+let defaultCardsEnsured = false;
+
+async function ensureDefaultCards(): Promise<void> {
+  if (defaultCardsEnsured) return;
+  const col = await cardCollection();
+  const now = new Date();
+  const defaults: Array<Omit<CreditCard, '_id'>> = [
+    {
+      nome: 'Azul Itaú Visa (Eu)',
+      bandeira: 'Visa',
+      ultimosDigitos: '7780',
+      diaFechamento: 10,
+      diaVencimento: 17,
+      responsavel: 'Vitor',
+      cor: '#0ea5e9',
+      ativo: true,
+      criadoEm: now,
+      atualizadoEm: now,
+    },
+    {
+      nome: 'Azul Itaú Visa (Bebeco)',
+      bandeira: 'Visa',
+      ultimosDigitos: '0826',
+      diaFechamento: 10,
+      diaVencimento: 17,
+      responsavel: 'Sophia',
+      cor: '#7c3aed',
+      ativo: true,
+      criadoEm: now,
+      atualizadoEm: now,
+    },
+  ];
+
+  for (const preset of defaults) {
+    const exists = await col.findOne({ ultimosDigitos: preset.ultimosDigitos });
+    if (!exists) {
+      await col.insertOne(preset);
+    }
+  }
+  defaultCardsEnsured = true;
+}
+
+function resolveResponsible(raw: string): { split: boolean; targets: string[] } {
+  const cleaned = raw.trim();
+  const norm = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (
+    !norm ||
+    norm === 'eu' ||
+    norm === 'vitor'
+  ) {
+    return { split: false, targets: ['Vitor'] };
+  }
+  if (
+    (norm.includes('eu') && (norm.includes('bebeco') || norm.includes('sophia'))) ||
+    (norm.includes('vitor') && (norm.includes('bebeco') || norm.includes('sophia'))) ||
+    norm.includes('compartilhad') ||
+    norm.includes('50')
+  ) {
+    return { split: true, targets: ['Vitor', 'Sophia'] };
+  }
+  if (norm === 'bebeco' || norm === 'sophia') {
+    return { split: false, targets: ['Sophia'] };
+  }
+  if (norm === 'mae') {
+    return { split: false, targets: ['Mãe'] };
+  }
+  return { split: false, targets: [cleaned] };
+}
+
+async function createExpenseWithSplit(params: {
+  date: Date;
+  amount: number;
+  estabelecimento: string;
+  local: string;
+  responsavelRaw: string;
+  categoria: string;
+  origem: string;
+  card?: CreditCard | null;
+  parcelas: number;
+  valorTipo: 'total' | 'parcela';
+  mensagemOriginal?: string;
+}): Promise<Expense[]> {
+  const { split, targets } = resolveResponsible(params.responsavelRaw);
+  if (!split) {
+    return createExpenseEntries({
+      ...params,
+      responsavel: targets[0],
+    });
+  }
+
+  // Divisão 50% / 50% entre Vitor (7780) e Sophia/Bebeco (0826)
+  const halves = splitInstallmentAmounts(params.amount, 2);
+  const colCards = await cardCollection();
+  const cardVitor = (await colCards.findOne({ ultimosDigitos: '7780' })) ?? params.card ?? null;
+  const cardBebeco = (await colCards.findOne({ ultimosDigitos: '0826' })) ?? params.card ?? null;
+
+  const [createdVitor, createdBebeco] = await Promise.all([
+    createExpenseEntries({
+      ...params,
+      amount: halves[0],
+      responsavel: 'Vitor',
+      card: cardVitor,
+    }),
+    createExpenseEntries({
+      ...params,
+      amount: halves[1],
+      responsavel: 'Sophia',
+      card: cardBebeco,
+    }),
+  ]);
+
+  return [...createdVitor, ...createdBebeco];
+}
+
 async function findCardByHint(hint: string): Promise<CreditCard | null> {
   const trimmed = hint.trim();
   if (!trimmed) return null;
@@ -418,6 +536,7 @@ export function createFinanceWorkbook(expenses: Expense[]): ExcelJS.Workbook {
 
 r.get('/cards', jwtAuth, financeRole, async (_req, res, next) => {
   try {
+    await ensureDefaultCards();
     const cards = await (await cardCollection())
       .find()
       .sort({ nome: 1 })
@@ -647,6 +766,7 @@ r.post('/itau', financeWriteAuth, async (req, res, next) => {
   }
 
   try {
+    await ensureDefaultCards();
     const parsed = parseItauMessage(rawMessage);
     const valorOverride = body.valor !== undefined ? parseAmount(body.valor) : null;
     const valor = valorOverride ?? parsed.valor;
@@ -669,13 +789,13 @@ r.post('/itau', financeWriteAuth, async (req, res, next) => {
       card = await (await cardCollection()).findOne({ ultimosDigitos: parsed.ultimosDigitos });
     }
 
-    const responsavel = (typeof body.responsavel === 'string' && body.responsavel.trim())
+    const responsavelRaw = (typeof body.responsavel === 'string' && body.responsavel.trim())
       ? body.responsavel.trim().slice(0, 80)
       : (card?.responsavel && card.responsavel !== 'Compartilhado' ? card.responsavel : 'Vitor');
 
     const origem = (typeof body.origem === 'string' && body.origem.trim())
       ? body.origem.trim().slice(0, 80)
-      : (responsavel.toLocaleLowerCase('pt-BR') === 'sophia' ? 'iOS-Sophia' : 'iOS-Vitor');
+      : 'iOS';
 
     const local = typeof body.local === 'string' ? body.local.trim().slice(0, 200) : '';
 
@@ -687,7 +807,7 @@ r.post('/itau', financeWriteAuth, async (req, res, next) => {
       data: { $gte: twoMinutesAgo, $lte: twoMinutesAhead },
       $or: [
         { mensagemOriginal: rawMessage },
-        { valor, responsavel },
+        { valor },
       ],
     });
     if (existing) {
@@ -705,28 +825,35 @@ r.post('/itau', financeWriteAuth, async (req, res, next) => {
       categoria = suggestion.categoria;
     }
 
-    const created = await createExpenseEntries({
+    const parcelas = body.parcelas !== undefined
+      ? (parseInstallmentsCount(body.parcelas) ?? parsed.parcelas)
+      : parsed.parcelas;
+
+    const created = await createExpenseWithSplit({
       date: parsed.data,
       amount: valor,
       estabelecimento,
       local,
-      responsavel,
+      responsavelRaw,
       categoria,
       origem,
       card,
-      parcelas: parsed.parcelas,
+      parcelas,
       valorTipo: parsed.valorEhParcela ? 'parcela' : 'total',
       mensagemOriginal: rawMessage,
     });
 
     notifyAndroid('RELOAD_FINANCE');
+    const isSplit = resolveResponsible(responsavelRaw).split;
     res.status(201).json({
-      message: created.length > 1
-        ? `Compra parcelada em ${created.length}x registrada com sucesso.`
-        : 'Gasto do Itaú registrado com sucesso.',
+      message: isSplit
+        ? 'Compra dividida 50/50 entre Eu e Bebeco registrada com sucesso.'
+        : created.length > 1
+          ? `Compra parcelada em ${created.length}x registrada com sucesso.`
+          : 'Gasto do Itaú registrado com sucesso.',
       duplicado: false,
       gasto: { ...created[0], _id: String(created[0]._id) },
-      parcelasCriadas: created.length,
+      registrosCriados: created.length,
       cartaoDetectado: card ? { _id: String(card._id), nome: card.nome } : null,
     });
   } catch (error) {
@@ -856,14 +983,14 @@ r.post('/add', financeWriteAuth, async (req, res, next) => {
       categoria = suggestion.categoria;
     }
 
-    const created = await createExpenseEntries({
+    const created = await createExpenseWithSplit({
       date,
       amount,
       estabelecimento,
       local: localRaw.trim(),
-      responsavel: responsavelRaw.trim(),
+      responsavelRaw: responsavelRaw.trim(),
       categoria: categoria || 'Outros',
-      origem: origemRaw.trim(),
+      origem: origemRaw.trim() || 'iOS',
       card,
       parcelas,
       valorTipo,
