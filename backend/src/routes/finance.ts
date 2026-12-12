@@ -244,6 +244,34 @@ function money(value: number): number {
   return Number(value.toFixed(2));
 }
 
+async function findCardByHint(hint: string): Promise<CreditCard | null> {
+  const trimmed = hint.trim();
+  if (!trimmed) return null;
+
+  const cardsCol = await cardCollection();
+  if (ObjectId.isValid(trimmed)) {
+    const byId = await cardsCol.findOne({ _id: new ObjectId(trimmed) });
+    if (byId) return byId;
+  }
+
+  const digitsMatch = /(\d{4})\b/.exec(trimmed);
+  if (digitsMatch?.[1]) {
+    const byDigits = await cardsCol.findOne({ ultimosDigitos: digitsMatch[1] });
+    if (byDigits) return byDigits;
+  }
+
+  const normalizedHint = trimmed.toLocaleLowerCase('pt-BR');
+  const allCards = await cardsCol.find().toArray();
+  return (
+    allCards.find((c) => c.nome.toLocaleLowerCase('pt-BR') === normalizedHint) ??
+    allCards.find((c) => {
+      const cardName = c.nome.toLocaleLowerCase('pt-BR');
+      return cardName.includes(normalizedHint) || normalizedHint.includes(cardName);
+    }) ??
+    null
+  );
+}
+
 async function createExpenseEntries(params: {
   date: Date;
   amount: number;
@@ -813,6 +841,10 @@ r.post('/add', financeWriteAuth, async (req, res, next) => {
         return;
       }
       card = await (await cardCollection()).findOne({ _id: new ObjectId(body.cartaoId.trim()) });
+    } else if (typeof body.cartao === 'string' && body.cartao.trim()) {
+      card = await findCardByHint(body.cartao);
+    } else if (typeof body.cartaoNome === 'string' && body.cartaoNome.trim()) {
+      card = await findCardByHint(body.cartaoNome);
     } else if (parsedItau?.ultimosDigitos) {
       card = await (await cardCollection()).findOne({ ultimosDigitos: parsedItau.ultimosDigitos });
     }
